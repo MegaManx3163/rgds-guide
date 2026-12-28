@@ -5,6 +5,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <dirent.h>
+#include <poll.h>
+#include <signal.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -33,6 +35,11 @@ static int found_count;
 static int *section;                /* line number of each section of the guide */
 static int section_count;
 static int menu;                    /* the section menu is showing */
+
+#define RESULTS 24
+static struct { char url[256], title[256], label[320]; } result[RESULTS];
+static int result_count;
+static int searching;               /* the list shows download results */
 
 static int marker(const char *line) { return !strncmp(line, "@sec ", 5); }
 
@@ -127,7 +134,7 @@ static void scan(const char *folder, int deeper) {
         if (stat(path, &st)) continue;
         if (S_ISDIR(st.st_mode)) {
             if (deeper && !ends(e->d_name, "_files") && !ends(e->d_name, ".img")) scan(path, 0);
-        } else if (ends(path, ".txt") || is_html(path)) {
+        } else if ((ends(path, ".txt") && strcmp(e->d_name, "sources.txt")) || is_html(path)) {
             found = realloc(found, (found_count + 1) * sizeof *found);
             if (!found) exit(1);
             found[found_count++] = strdup(path);
@@ -152,6 +159,7 @@ static void show_list(void) {
     clear();
     current[0] = 0;
     section_count = 0;
+    searching = 0;
     for (i = 0; i < found_count; i++) add_line((char *)base(found[i]));
     if (!found_count) {
         add_line("No guides found.");
@@ -252,8 +260,16 @@ static void buttons(SDL_Renderer *r, int w) {
     fill(r, x, 0, BUTTON, BUTTON, 34, 40, 60);
     for (k = 0; k < 3; k++) fill(r, x + 16, 18 + k * 9, BUTTON - 32, 3, 200, 210, 235);
     /* sections: an indented outline */
-    if (!*current) return;
     x = w - 3 * BUTTON - 8;
+    if (!*current) {
+        /* download: an arrow onto a tray */
+        if (searching) return;
+        fill(r, x, 0, BUTTON, BUTTON, 30, 52, 44);
+        fill(r, x + 26, 12, 4, 24, 200, 235, 215);
+        for (k = 0; k < 9; k++) fill(r, x + 19 + k, 28 + k, 18 - 2 * k, 1, 200, 235, 215);
+        fill(r, x + 14, 42, BUTTON - 28, 3, 200, 235, 215);
+        return;
+    }
     fill(r, x, 0, BUTTON, BUTTON, menu ? 60 : 30, menu ? 90 : 52, menu ? 70 : 44);
     for (k = 0; k < 3; k++) {
         int in = k ? 8 : 0;
@@ -339,11 +355,112 @@ static void draw(SDL_Renderer *r, TTF_Font *f, int w, int h, float y) {
     SDL_RenderPresent(r);
 }
 
+static void text_at(SDL_Renderer *r, TTF_Font *f, const char *text, int y, int w) {
+    SDL_Color fg = {225, 225, 215, 255};
+    SDL_Surface *s = TTF_RenderUTF8_Blended_Wrapped(f, text, fg, w - 2 * MARGIN);
+    if (s) {
+        SDL_Texture *t = SDL_CreateTextureFromSurface(r, s);
+        SDL_Rect d = {MARGIN, y, s->w, s->h};
+        SDL_RenderCopy(r, t, NULL, &d);
+        SDL_DestroyTexture(t);
+        SDL_FreeSurface(s);
+    }
+}
+
+static void status(SDL_Renderer *r, TTF_Font *f, int w, const char *text) {
+    SDL_SetRenderDrawColor(r, 16, 16, 20, 255);
+    SDL_RenderClear(r);
+    text_at(r, f, text, BUTTON + 40, w);
+    text_at(r, f, "Tap the X to cancel.", BUTTON + 160, w);
+    fill(r, w - BUTTON, 0, BUTTON, BUTTON, 60, 30, 34);
+    SDL_SetRenderDrawColor(r, 235, 200, 200, 255);
+    SDL_RenderDrawLine(r, w - BUTTON + 18, 18, w - 18, BUTTON - 18);
+    SDL_RenderDrawLine(r, w - 18, 18, w - BUTTON + 18, BUTTON - 18);
+    SDL_RenderPresent(r);
+}
+
+/* Run fetch.py and follow what it reports, staying responsive to touch.
+ * Fills result[] on a search, or out with the path of a downloaded guide.
+ * Returns 0 if cancelled, 1 when the program finished, -1 to quit the viewer. */
+static int fetch(SDL_Renderer *r, TTF_Font *f, int w, int h, const char *mode, const char *a,
+                 const char *b, char *out, size_t size, char *error, size_t error_size) {
+    int fd[2], used = 0, over = 0, answer = 1;
+    char buffer[4096];
+    pid_t pid;
+    if (pipe(fd)) return 1;
+    pid = fork();
+    if (pid == 0) {
+        dup2(fd[1], 1);
+        close(fd[0]); close(fd[1]);
+        execlp("python3", "python3", "-I", HOME_DIR "/fetch.py", mode, a, b, (char *)NULL);
+        _exit(127);
+    }
+    close(fd[1]);
+    status(r, f, w, "Connecting...");
+    while (!over && pid > 0) {
+        struct pollfd p = {fd[0], POLLIN, 0};
+        SDL_Event e;
+        while (SDL_PollEvent(&e)) {
+            if (e.type == SDL_QUIT) answer = -1, over = 1;
+            else if (e.type == SDL_FINGERUP && e.tfinger.x * w > w - BUTTON && e.tfinger.y * h < BUTTON)
+                answer = 0, over = 1;
+        }
+        if (over || poll(&p, 1, 100) <= 0) continue;
+        int got = (int)read(fd[0], buffer + used, sizeof buffer - 1 - used);
+        if (got <= 0) break;
+        used += got;
+        buffer[used] = 0;
+        char *line = buffer, *end;
+        while ((end = strchr(line, '\n'))) {
+            *end = 0;
+            if (line[0] && line[1] == '\t') {
+                char *text = line + 2;
+                if (line[0] == 'P') status(r, f, w, text);
+                else if (line[0] == 'E') snprintf(error, error_size, "%s", text);
+                else if (line[0] == 'G' && out) snprintf(out, size, "%s", text);
+                else if (line[0] == 'R' && result_count < RESULTS) {
+                    char *title = strchr(text, '\t'), *source = title ? strchr(title + 1, '\t') : NULL;
+                    if (source) {
+                        *title++ = 0; *source++ = 0;
+                        snprintf(result[result_count].url, sizeof result[0].url, "%s", text);
+                        snprintf(result[result_count].title, sizeof result[0].title, "%s", title);
+                        snprintf(result[result_count].label, sizeof result[0].label, "%s: %s", source, title);
+                        result_count++;
+                    }
+                }
+            }
+            line = end + 1;
+        }
+        used = (int)strlen(line);
+        memmove(buffer, line, used + 1);
+        if (used >= (int)sizeof buffer - 1) used = 0;
+    }
+    close(fd[0]);
+    if (pid > 0) {
+        if (answer != 1) kill(pid, SIGTERM);
+        waitpid(pid, NULL, 0);
+    }
+    return answer;
+}
+
+/* show the search results, or why there are none */
+static void show_results(const char *error) {
+    int i;
+    clear();
+    current[0] = 0;
+    section_count = 0;
+    searching = 1;
+    for (i = 0; i < result_count; i++) add_line(result[i].label);
+    if (!result_count) add_line((char *)(*error ? error : "Nothing found."));
+    finish();
+}
+
 int main(int argc, char **argv) {
     int display = -1, i, w, h, lh, run = 1, dirty = 1;
     float y = 0, vel = 0, moved = 0, max, menu_y = 0;
     float *scroll;                   /* whichever screen is being scrolled */
     int dragging = 0;                /* finger is on the scrollbar */
+    static char error[320];
     Uint32 last_move = 0;
 
     /* ROCKNIX keeps this class on the bottom screen, without focus */
@@ -421,6 +538,27 @@ int main(int argc, char **argv) {
                     menu = !menu && section_count;
                     menu_y = (float)(here(y) * ROW - 3 * ROW);
                     dirty = 1;
+                } else if (ty < BUTTON && tx > w - 3 * BUTTON - 8 && !*current && !searching) {
+                    const char *game = SDL_getenv("RGDS_GAME");
+                    int done = 1;
+                    result_count = 0; error[0] = 0;
+                    if (game && *game)
+                        done = fetch(r, f, w, h, "search", game, NULL, NULL, 0, error, sizeof error);
+                    else snprintf(error, sizeof error, "Start a game first.");
+                    if (done < 0) run = 0;
+                    else if (done) show_results(error);
+                    layout(w, lh); y = 0; dirty = 1;
+                } else if (searching) {
+                    int row = (int)((ty + y) / ROW);
+                    char path[2048] = "";
+                    if (row < 0 || row >= result_count) continue;
+                    error[0] = 0;
+                    int done = fetch(r, f, w, h, "get", result[row].url, result[row].title,
+                                     path, sizeof path, error, sizeof error);
+                    if (done < 0) run = 0;
+                    else if (done && *path && open_guide(path, &y)) searching = 0;
+                    else if (done) { result_count = 0; show_results(error); y = 0; }
+                    layout(w, lh); dirty = 1;
                 } else if (menu) {
                     int row = (int)((ty - BUTTON + menu_y) / ROW);
                     if (ty >= BUTTON && row >= 0 && row < section_count) {

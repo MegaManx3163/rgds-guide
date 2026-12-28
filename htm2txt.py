@@ -12,6 +12,9 @@ WIDTH = 60
 VOID = {'br', 'hr', 'img', 'input', 'meta', 'link', 'source', 'wbr', 'area', 'col'}
 HEAD = {'h1', 'h2', 'h3', 'h4', 'h5'}
 
+# page furniture: contents lists and wiki navigation
+SKIP = {'ftoc', 'noprint', 'toc', 'navbox', 'mw-editsection', 'nav_box', 'header_nav', 'footer_nav'}
+
 class Guide(HTMLParser):
     def __init__(self, page, out):
         super().__init__()
@@ -75,7 +78,8 @@ class Guide(HTMLParser):
                 self.start = len(self.stack)
         elif self.skip is None:
             # the in-page table of contents is only links, so leave it out
-            if tag in ('script', 'style') or 'ftoc' in (a.get('class') or ''):
+            classes = (a.get('class') or '').split()
+            if tag in ('script', 'style') or SKIP.intersection(classes):
                 self.skip = len(self.stack)
             elif tag == 'img':
                 self.picture(a)
@@ -138,10 +142,11 @@ def convert(page, out):
     place = titles.index(title) if title in titles else len(titles)
     return place, title or os.path.basename(page), '\n'.join(g.out).strip(), g.pictures
 
-if len(sys.argv) < 3:
-    sys.exit(__doc__)
-out = sys.argv[1]
-parts = sorted((convert(page, out) for page in sys.argv[2:]), key=lambda part: part[0])
-for place, title, text, pictures in parts:
-    print(f'{title}: {pictures} pictures')
-open(out, 'w', encoding='utf-8', newline='\n').write('\n\n'.join(f'@sec {part[1]}\n{part[2]}' for part in parts) + '\n')
+if __name__ == '__main__':
+    if len(sys.argv) < 3:
+        sys.exit(__doc__)
+    out = sys.argv[1]
+    parts = sorted((convert(page, out) for page in sys.argv[2:]), key=lambda part: part[0])
+    for place, title, text, pictures in parts:
+        print(f'{title}: {pictures} pictures')
+    open(out, 'w', encoding='utf-8', newline='\n').write('\n\n'.join(f'@sec {part[1]}\n{part[2]}' for part in parts) + '\n')

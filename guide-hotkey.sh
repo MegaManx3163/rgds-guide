@@ -17,6 +17,7 @@ if [ -n "${1}" ]; then
   mkdir -p "${STATE%/*}"
   rm -f "${STATE}"
   echo "${1%/*}" >"${STATE%/*}/game.dir"
+  echo "${1##*/}" >"${STATE%/*}/game.rom"
   for guide in "${1%.*}".txt "${1%.*}".htm "${1%.*}".html; do
     if [ -f "${guide}" ]; then
       echo "${guide}" >"${STATE}"
@@ -33,6 +34,7 @@ fi
 
 mkdir -p /storage/roms/guides
 export RGDS_GAME_DIR="$(cat "${STATE%/*}/game.dir" 2>/dev/null)"
+export RGDS_GAME="$(cat "${STATE%/*}/game.rom" 2>/dev/null)"
 
 export XDG_RUNTIME_DIR=/var/run/0-runtime-dir WAYLAND_DISPLAY=wayland-1 SDL_VIDEODRIVER=wayland
 if [ -f "${STATE}" ]; then set -- "$(cat "${STATE}")"; else set --; fi

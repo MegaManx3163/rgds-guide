@@ -1,0 +1,15 @@
+# Where the Download button looks for guides, one site per line:
+#
+#   Name | address of the site's MediaWiki api.php
+#
+# Only MediaWiki wikis work, and the address must start with https://.
+# Check that a site allows downloading before you add it.
+# Lines starting with # are ignored. To try one of the examples, remove its #.
+
+StrategyWiki | https://strategywiki.org/w/api.php
+
+# Zelda Wiki | https://zeldawiki.wiki/w/api.php
+# Super Mario Wiki | https://www.mariowiki.com/api.php
+# Dragon Quest Wiki | https://dragon-quest.org/w/api.php
+# Fire Emblem Wiki | https://fireemblemwiki.org/w/api.php
+# WiKirby | https://wikirby.com/w/api.php
