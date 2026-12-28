@@ -27,7 +27,7 @@
 extern SDL_Texture *IMG_LoadTexture(SDL_Renderer *renderer, const char *file);
 extern int IMG_SavePNG(SDL_Surface *surface, const char *file);
 
-enum { GUIDE, MENU, LIST, RESULTS, KEYS, CONFIRM };
+enum { GUIDE, MENU, LIST, RESULTS, KEYS, CONFIRM, FOUND };
 
 static SDL_Renderer *ren;
 static TTF_Font *font;              /* guide text, in the chosen size */
@@ -59,7 +59,15 @@ static int section_count;
 static struct { char url[256], title[256], label[320]; } result[RESULTS_MAX];
 static int result_count;
 static char message[320];           /* last error from a search or download */
-static char typed[96];              /* text in the search box */
+static char typed[96];              /* game name in the download search box */
+static char term[96];               /* words to find inside the guide */
+static int finding;                 /* the keyboard is searching the guide */
+static char highlight[96];          /* words to mark in the text after a search */
+
+#define MARKS_MAX 40
+#define HITS_MAX 200
+static int marks[MARKS_MAX];        /* bookmarked raw lines of the open guide */
+static int mark_count;
 
 static const int sizes[] = {13, 16, 19, 23};
 static int size_index = 1;
@@ -160,7 +168,7 @@ static void layout(void) {
     int i, w, h;
     top[0] = BUTTON;
     for (i = 0; i < count; i++) {
-        if (screen == LIST || screen == RESULTS) h = ROW;
+        if (screen == LIST || screen == RESULTS || screen == FOUND) h = ROW;
         else if (marker(lines[i])) h = 0;
         else if (picture(lines[i], &w, &h)) { fit(&w, &h); h += 8; }
         else h = line_height;
@@ -241,6 +249,8 @@ static int convert(const char *page, char *out, size_t size) {
     return pid > 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0;
 }
 
+static void load_marks(void);
+
 /* open a .txt or .htm guide; returns 0 and changes nothing if it cannot */
 static int open_guide(const char *path) {
     char file[2048], *text, *p, *nl;
@@ -270,12 +280,108 @@ static int open_guide(const char *path) {
     slash = strrchr(current, '/');
     snprintf(dir, sizeof dir, "%.*s", slash ? (int)(slash - current + 1) : 0, current);
     screen = GUIDE;
+    highlight[0] = 0;
     reflow(saved_place(current));
+    load_marks();
     fprintf(stderr, "opened %s: %d lines, %d sections\n", current, count, section_count);
     return 1;
 }
 
+/* ---------- bookmarks and searching inside a guide ---------- */
+
+static void load_marks(void) {
+    char path[2100];
+    FILE *fp;
+    mark_count = 0;
+    snprintf(path, sizeof path, "%s.marks", current);
+    if (!(fp = fopen(path, "r"))) return;
+    while (mark_count < MARKS_MAX && fscanf(fp, "%d", &marks[mark_count]) == 1)
+        if (marks[mark_count] >= 0 && marks[mark_count] < raw_count) mark_count++;
+    fclose(fp);
+}
+
+static void save_marks(void) {
+    char path[2100];
+    FILE *fp;
+    int i;
+    snprintf(path, sizeof path, "%s.marks", current);
+    if (!mark_count) { unlink(path); return; }
+    if (!(fp = fopen(path, "w"))) return;
+    for (i = 0; i < mark_count; i++) fprintf(fp, "%d\n", marks[i]);
+    fclose(fp);
+}
+
+static int readable(const char *line) {
+    return strncmp(line, "@img ", 5) && strspn(line, " -=") != strlen(line);
+}
+
+/* mark the place being read; newest first, no duplicates */
+static void add_mark(void) {
+    int at = reading_line(), i;
+    while (at + 1 < raw_count && !readable(raw[at])) at++;
+    for (i = 0; i < mark_count; i++) if (marks[i] == at) return;
+    if (mark_count == MARKS_MAX) mark_count--;
+    memmove(marks + 1, marks, mark_count * sizeof *marks);
+    marks[0] = at;
+    mark_count++;
+    save_marks();
+}
+
+static const char *mark_name(int i) {
+    const char *line = raw[marks[i]];
+    if (marker(line)) line += 5;
+    return line + strspn(line, " ");
+}
+
+/* list every line of the guide that contains the words */
+static void show_found(void) {
+    int i, hits = 0;
+    clear();
+    owned = 1;
+    screen = FOUND;
+    scroll_y = 0;
+    for (i = 0; i < raw_count && hits < HITS_MAX; i++) {
+        const char *line = marker(raw[i]) ? raw[i] + 5 : raw[i], *hit, *from;
+        if (!strncmp(line, "@img ", 5) || !(hit = SDL_strcasestr(line, term))) continue;
+        /* a little of what comes before, starting on a whole word */
+        from = hit - line > 18 ? hit - 18 : line;
+        if (from != line) { const char *space = strchr(from, ' '); if (space && space < hit) from = space + 1; }
+        while ((*from & 0xC0) == 0x80) from++;
+        add_line(strdup(from), i);
+        hits++;
+    }
+    if (!hits) add_line(strdup(T("Not found. Tap to try again.", "Não encontrado. Toque para tentar de novo.")), -1);
+    finish();
+    layout();
+    fprintf(stderr, "found: %d lines with \"%s\"\n", hits, term);
+}
+
+/* go to a raw line, or to the wrapped line under it that has the words */
+static void jump(int at, const char *words) {
+    int i;
+    screen = GUIDE;
+    snprintf(highlight, sizeof highlight, "%s", words ? words : "");
+    reflow(at);
+    if (!words) return;
+    for (i = 0; i < count; i++)
+        if (origin[i] == at && SDL_strcasestr(lines[i], words)) { scroll_y = (float)(top[i] - BUTTON); break; }
+}
+
 /* ---------- the guide list ---------- */
+
+/* guides/<system>/... and guides next to ROMs in roms/<system>/ */
+static void system_of(const char *path, char *out, size_t size) {
+    const char *rest = !strncmp(path, GUIDES "/", sizeof GUIDES) ? path + sizeof GUIDES :
+                       !strncmp(path, "/storage/roms/", 14) ? path + 14 : "";
+    const char *slash = strchr(rest, '/');
+    snprintf(out, size, "%.*s", slash ? (int)(slash - rest) : 0, rest);
+}
+
+/* the system of the last game started, from its ROM folder */
+static const char *game_system(void) {
+    const char *game = SDL_getenv("RGDS_GAME_DIR");
+    return game && !strncmp(game, "/storage/roms/", 14) ? game + 14 : "";
+}
 
 static void scan(const char *folder, int deeper) {
     DIR *d = opendir(folder);
@@ -288,7 +394,7 @@ static void scan(const char *folder, int deeper) {
         snprintf(path, sizeof path, "%s/%s", folder, e->d_name);
         if (stat(path, &st)) continue;
         if (S_ISDIR(st.st_mode)) {
-            if (deeper && !ends(e->d_name, "_files") && !ends(e->d_name, ".img")) scan(path, 0);
+            if (deeper && !ends(e->d_name, "_files") && !ends(e->d_name, ".img")) scan(path, deeper - 1);
         } else if ((ends(path, ".txt") && strcmp(e->d_name, "sources.txt")) || is_html(path)) {
             found = realloc(found, (found_count + 1) * sizeof *found);
             if (!found) exit(1);
@@ -298,8 +404,18 @@ static void scan(const char *folder, int deeper) {
     closedir(d);
 }
 
+/* the current game's system first, then the others, unsorted guides last */
 static int by_name(const void *a, const void *b) {
-    return SDL_strcasecmp(base(*(char *const *)a), base(*(char *const *)b));
+    const char *x = *(char *const *)a, *y = *(char *const *)b;
+    char sx[64], sy[64];
+    int rank_x, rank_y, by_system;
+    system_of(x, sx, sizeof sx);
+    system_of(y, sy, sizeof sy);
+    rank_x = !*sx ? 2 : SDL_strcasecmp(sx, game_system()) ? 1 : 0;
+    rank_y = !*sy ? 2 : SDL_strcasecmp(sy, game_system()) ? 1 : 0;
+    if (rank_x != rank_y) return rank_x - rank_y;
+    by_system = SDL_strcasecmp(sx, sy);
+    return by_system ? by_system : SDL_strcasecmp(base(x), base(y));
 }
 
 static void show_list(void) {
@@ -307,16 +423,28 @@ static void show_list(void) {
     int i;
     for (i = 0; i < found_count; i++) free(found[i]);
     found_count = 0;
-    scan(GUIDES, 1);
+    scan(GUIDES, 2);
     if (game && *game && strcmp(game, GUIDES)) scan(game, 0);
     if (found_count) qsort(found, found_count, sizeof *found, by_name);
     clear();
     screen = LIST;
     scroll_y = 0;
-    for (i = 0; i < found_count; i++) add_line((char *)base(found[i]), i);
+    static char headings[64][64];
+    char name[64], last[64] = "?";
+    int used = 0;
+    for (i = 0; i < found_count; i++) {
+        system_of(found[i], name, sizeof name);
+        if (SDL_strcasecmp(name, last) && used < 64) {      /* a new system: heading */
+            snprintf(last, sizeof last, "%s", name);
+            snprintf(headings[used], sizeof headings[0], "%s", *name ? name : T("other", "outros"));
+            SDL_strupr(headings[used]);
+            add_line(headings[used++], -1);
+        }
+        add_line((char *)base(found[i]), i);
+    }
     if (!found_count) {
-        add_line((char *)T("No guides yet.", "Nenhum guia ainda."), 0);
-        add_line((char *)T("Tap the arrow to download one.", "Toque na seta para baixar um."), 0);
+        add_line((char *)T("No guides yet.", "Nenhum guia ainda."), -1);
+        add_line((char *)T("Tap the arrow to download one.", "Toque na seta para baixar um."), -1);
     }
     finish();
     layout();
@@ -344,11 +472,13 @@ static void delete_guide(const char *guide) {
     const char *dot = strrchr(guide, '.');
     snprintf(stem, sizeof stem, "%.*s", dot ? (int)(dot - guide) : (int)strlen(guide), guide);
     unlink(guide);
+    snprintf(path, sizeof path, "%s.marks", guide); unlink(path);
     snprintf(path, sizeof path, "%s.line", guide); unlink(path);
     if (is_html(guide)) {
         snprintf(path, sizeof path, "%s_files", stem); remove_folder(path);
         snprintf(path, sizeof path, HOME_DIR "/cache/%s.txt", base(guide)); unlink(path);
         snprintf(path, sizeof path, HOME_DIR "/cache/%s.txt.line", base(guide)); unlink(path);
+        snprintf(path, sizeof path, HOME_DIR "/cache/%s.txt.marks", base(guide)); unlink(path);
         snprintf(path, sizeof path, HOME_DIR "/cache/%s.img", base(guide)); remove_folder(path);
     } else {
         snprintf(path, sizeof path, "%s.img", stem); remove_folder(path);
@@ -388,7 +518,7 @@ static void buttons(void) {
     fill(x, 0, BUTTON, BUTTON, 34, 40, 60);
     for (k = 0; k < 3; k++) fill(x + 16, 18 + k * 9, BUTTON - 32, 3, 200, 210, 235);
     x = W - 3 * BUTTON - 8;
-    if (screen == GUIDE || screen == MENU) {            /* sections and text size */
+    if (screen == GUIDE || screen == MENU || screen == FOUND || (screen == KEYS && finding)) {  /* sections */
         fill(x, 0, BUTTON, BUTTON, screen == MENU ? 60 : 30, screen == MENU ? 90 : 52, screen == MENU ? 70 : 44);
         for (k = 0; k < 3; k++) {
             int in = k ? 8 : 0;
@@ -403,10 +533,27 @@ static void buttons(void) {
     }
 }
 
+/* a yellow block behind every match on a line drawn at x, y */
+static void highlight_words(TTF_Font *f, const char *line, const char *words, int x, int y, int h) {
+    size_t length = strlen(words);
+    const char *hit = line;
+    if (!length) return;
+    while ((hit = SDL_strcasestr(hit, words))) {
+        char part[512];
+        int before = 0, width = 0;
+        snprintf(part, sizeof part, "%.*s", (int)(hit - line), line);
+        if (*part) TTF_SizeUTF8(f, part, &before, NULL);
+        snprintf(part, sizeof part, "%.*s", (int)length, hit);
+        TTF_SizeUTF8(f, part, &width, NULL);
+        fill(x + before, y, width, h, 150, 115, 0);
+        hit += length;
+    }
+}
+
 /* the lines of a guide or a list */
 static void draw_lines(void) {
     SDL_Color fg = {225, 225, 215, 255};
-    int list = screen == LIST || screen == RESULTS;
+    int list = screen == LIST || screen == RESULTS || screen == FOUND;
     int first = line_at(scroll_y), i, k, total = top[count];
     for (i = first; i < count && top[i] < scroll_y + H; i++) {
         SDL_Rect d;
@@ -426,6 +573,7 @@ static void draw_lines(void) {
             SDL_RenderCopy(ren, cache[i], NULL, &d);
             continue;
         }
+        if (screen == LIST && origin[i] < 0) fill(0, y, W, ROW, 34, 40, 60);
         if (list) fill(0, y + ROW - 1, W, 1, 50, 50, 62);
         if (!cache[i] && *lines[i]) {
             SDL_Surface *s = TTF_RenderUTF8_Blended(list ? ui : font, lines[i], fg);
@@ -435,6 +583,8 @@ static void draw_lines(void) {
         SDL_QueryTexture(cache[i], NULL, NULL, &d.w, &d.h);
         d.x = MARGIN;
         d.y = y + (list ? (ROW - d.h) / 2 : 0);
+        if (screen == FOUND && origin[i] >= 0) highlight_words(ui, lines[i], term, d.x, d.y, d.h);
+        else if (!list) highlight_words(font, lines[i], highlight, d.x, d.y, d.h);
         SDL_RenderCopy(ren, cache[i], NULL, &d);
     }
     /* keep only the textures near the visible part */
@@ -449,37 +599,46 @@ static int section_here(void) {
     return at;
 }
 
+static void chip(int x, int w, const char *text) {
+    fill(x, 0, w, BUTTON, 44, 44, 56);
+    label(text, x + w / 2, 18, 1);
+}
+
 static void draw_menu(void) {
-    int i, at = section_here();
-    char percent[32];
-    for (i = (int)(menu_y / ROW); i < section_count; i++) {
+    int i, at = section_here() + mark_count;
+    for (i = (int)(menu_y / ROW); i < mark_count + section_count; i++) {
         int row = BUTTON + i * ROW - (int)menu_y;
-        const char *name = lines[section[i]];
         if (row >= H) break;
-        if (i == at) fill(0, row, W, ROW, 38, 58, 48);
+        if (i < mark_count) {
+            char name[256];
+            fill(0, row, W, ROW, 56, 48, 24);
+            snprintf(name, sizeof name, "* %s", mark_name(i));
+            label(name, MARGIN, row + 12, 0);
+        } else {
+            const char *name = lines[section[i - mark_count]];
+            if (i == at) fill(0, row, W, ROW, 38, 58, 48);
+            label(marker(name) ? name + 5 : name, MARGIN, row + 12, 0);
+        }
         fill(0, row + ROW - 1, W, 1, 50, 50, 62);
-        label(marker(name) ? name + 5 : name, MARGIN, row + 12, 0);
     }
     fill(0, 0, W, BUTTON, 16, 16, 20);
-    /* text size: smaller, bigger */
-    fill(0, 0, BUTTON, BUTTON, 44, 44, 56);
-    label("A-", BUTTON / 2, 18, 1);
-    fill(BUTTON + 4, 0, BUTTON, BUTTON, 44, 44, 56);
-    label("A+", BUTTON + 4 + BUTTON / 2, 18, 1);
-    snprintf(percent, sizeof percent, "%d%%", sizes[size_index] * 100 / 16);
-    label(percent, 2 * BUTTON + 20, 18, 0);
+    chip(0, BUTTON, "A-");
+    chip(60, BUTTON, "A+");
+    chip(124, 120, T("Find", "Buscar"));
+    chip(248, 120, T("+ Mark", "+ Marcar"));
 }
 
 static const char *key_rows[] = {"1234567890", "qwertyuiop", "asdfghjkl'", "zxcvbnm:-&"};
 
 static void draw_keys(void) {
     int r, c;
-    label(T("Search for a guide", "Procurar um guia"), MARGIN, 18, 0);
+    const char *input = finding ? term : typed;
+    label(finding ? T("Find in this guide", "Buscar neste guia") : T("Search for a guide", "Procurar um guia"), MARGIN, 18, 0);
     fill(MARGIN, 90, W - 2 * MARGIN, 52, 36, 36, 46);
     {
-        size_t length = strlen(typed);
+        size_t length = strlen(input);
         char shown[128];
-        snprintf(shown, sizeof shown, "%s_", typed + (length > 58 ? length - 58 : 0));
+        snprintf(shown, sizeof shown, "%s_", input + (length > 58 ? length - 58 : 0));
         label(shown, MARGIN + 8, 106, 0);
     }
     for (r = 0; r < 4; r++)
@@ -619,6 +778,7 @@ static void show_results(void) {
 static void open_keys(void) {
     const char *game = SDL_getenv("RGDS_GAME");
     if (!*typed && game && *game && fetch("name", game, "", typed, sizeof typed) < 0) quit = 1;
+    finding = 0;
     screen = KEYS;
 }
 
@@ -639,8 +799,8 @@ static void set_size(int step) {
 
 static void open_menu(void) {
     screen = MENU;
-    menu_y = (float)(section_here() * ROW - 3 * ROW);
-    if (menu_y > BUTTON + section_count * ROW - H) menu_y = (float)(BUTTON + section_count * ROW - H);
+    menu_y = (float)((mark_count + section_here() - 3) * ROW);
+    if (menu_y > BUTTON + (mark_count + section_count) * ROW - H) menu_y = (float)(BUTTON + (mark_count + section_count) * ROW - H);
     if (menu_y < 0) menu_y = 0;
 }
 
@@ -656,17 +816,35 @@ static void tap(int x, int y, Uint32 held) {
         break;
     case MENU:
         if (top_button == 3) screen = GUIDE;
-        else if (y < BUTTON && x < BUTTON) { set_size(-1); open_menu(); }
-        else if (y < BUTTON && x < 2 * BUTTON + 4) { set_size(1); open_menu(); }
-        else if (y >= BUTTON) {
+        else if (y < BUTTON) {
+            if (x < 58) { set_size(-1); open_menu(); }
+            else if (x < 120) { set_size(1); open_menu(); }
+            else if (x < 246) { save_place(); finding = 1; screen = KEYS; }
+            else if (x < 372) { add_mark(); open_menu(); menu_y = 0; }
+        } else {
             int row = (int)((y - BUTTON + menu_y) / ROW);
-            if (row >= 0 && row < section_count) { scroll_y = (float)(top[section[row]] - BUTTON); screen = GUIDE; }
+            if (row >= 0 && row < mark_count) {
+                if (held >= HOLD_MS) {                  /* hold a bookmark to remove it */
+                    memmove(marks + row, marks + row + 1, (--mark_count - row) * sizeof *marks);
+                    save_marks();
+                } else jump(marks[row], NULL);
+            } else if (row >= mark_count && row < mark_count + section_count) {
+                scroll_y = (float)(top[section[row - mark_count]] - BUTTON); screen = GUIDE; highlight[0] = 0;
+            }
         }
         break;
+    case FOUND: {
+        if (top_button == 3) { jump(saved_place(current), NULL); break; }
+        int row = (int)((y + scroll_y - BUTTON) / ROW);
+        if (y + scroll_y < BUTTON || row >= count) break;
+        if (origin[row] < 0) { jump(saved_place(current), NULL); finding = 1; screen = KEYS; }
+        else jump(origin[row], term);
+        break;
+    }
     case LIST: {
         if (top_button == 3) { typed[0] = 0; open_keys(); break; }
         int row = (int)((y + scroll_y - BUTTON) / ROW);
-        if (y + scroll_y < BUTTON || row >= found_count) break;
+        if (y + scroll_y < BUTTON || row >= count || (row = origin[row]) < 0) break;
         if (held >= HOLD_MS) { doomed = row; screen = CONFIRM; }
         else if (!open_guide(found[row])) status(T("Could not open that guide.", "Não foi possível abrir o guia."));
         break;
@@ -686,19 +864,22 @@ static void tap(int x, int y, Uint32 held) {
         break;
     }
     case KEYS: {
-        size_t n = strlen(typed);
+        char *input = finding ? term : typed;
+        size_t n = strlen(input);
         int r = (y - KEY_TOP) / KEY_H;
+        if (finding && top_button == 3) { screen = GUIDE; break; }
         if (y < KEY_TOP) break;
         if (r < 4) {
-            if (n + 1 < sizeof typed && x / 64 < 10) { typed[n] = key_rows[r][x / 64]; typed[n + 1] = 0; }
+            if (n + 1 < sizeof typed && x / 64 < 10) { input[n] = key_rows[r][x / 64]; input[n + 1] = 0; }
         } else if (r == 4 && x < 256) {
-            if (n && n + 1 < sizeof typed) { typed[n] = ' '; typed[n + 1] = 0; }
+            if (n && n + 1 < sizeof typed) { input[n] = ' '; input[n + 1] = 0; }
         } else if (r == 4 && x < 448) {
             if (n) {                                    /* a whole UTF-8 character */
-                do n--; while (n && (typed[n] & 0xC0) == 0x80);
-                typed[n] = 0;
+                do n--; while (n && (input[n] & 0xC0) == 0x80);
+                input[n] = 0;
             }
         } else if (r == 4 && n) {
+            if (finding) { show_found(); break; }
             result_count = 0;
             int done = fetch("search", typed, "", NULL, 0);
             if (done < 0) quit = 1;
@@ -771,7 +952,7 @@ int main(int argc, char **argv) {
         SDL_Event e;
         int got;
         scroll = screen == MENU ? &menu_y : &scroll_y;
-        max = screen == MENU ? (float)(BUTTON + section_count * ROW - H) :
+        max = screen == MENU ? (float)(BUTTON + (mark_count + section_count) * ROW - H) :
               screen == KEYS || screen == CONFIRM ? *scroll : (float)(top[count] - H);
         if (max < 0) max = 0;
         if (*scroll < 0) { *scroll = 0; vel = 0; }

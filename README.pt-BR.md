@@ -27,10 +27,16 @@ Aperte **L1 + X** para abrir ou fechar. Ele abre o guia com o mesmo nome do jogo
 em execução (`Meu Jogo.sfc` e `Meu Jogo.txt` ou `.htm`); se não houver, mostra a lista.
 
 - Arraste para rolar, ou arraste a barra da direita.
+- **Buscar**, no menu de seções, procura no guia; toque num resultado para ir até ele.
+- **+ Marcar** guarda o ponto onde você está. Os marcadores aparecem acima das
+  seções; segure um para remover.
 - O botão de tópicos abre o menu de seções, com **A-** e **A+** para o tamanho do texto.
 - O botão de três riscos lista os guias em `/storage/roms/guides` e na pasta do último jogo.
 - A seta para baixo abre um teclado já preenchido com o nome do jogo, para buscar
   e baixar um guia.
+- Os guias são separados por sistema, com o do jogo atual primeiro. Os downloads vão
+  para `/storage/roms/guides/<sistema>/`; coloque os seus lá também, usando o nome
+  da pasta de ROMs (`snes`, `psx`, ...).
 - Para apagar um guia, segure o nome na lista, solte e confirme.
 - O X fecha. O guia reabre onde você parou.
 - O idioma segue o do EmulationStation (português do Brasil ou inglês).

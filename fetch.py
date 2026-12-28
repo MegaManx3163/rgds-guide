@@ -160,8 +160,11 @@ def get(url, title):
     rights = api(url, action='query', meta='siteinfo', siprop='rightsinfo')['query']['rightsinfo']
     pages = contents(url, title)
     safe = re.sub(r'[^A-Za-z0-9 .,\'()-]', '', f'{title} ({source})')[:120].strip()
-    os.makedirs(GUIDES, exist_ok=True)
-    out = os.path.join(GUIDES, safe + '.txt')
+    # one folder per system, named like the ROM folders
+    system = re.sub(r'[^A-Za-z0-9._-]', '', os.environ.get('RGDS_SYSTEM', '')).strip('.')
+    folder = os.path.join(GUIDES, system)
+    os.makedirs(folder, exist_ok=True)
+    out = os.path.join(folder, safe + '.txt')
     licence = rights.get('text') or tr('see the site', 'veja o site')
     credit = [title, tr('From {}: {}', 'Fonte {}: {}').format(source, url.rsplit('/', 1)[0]),
               tr('License: {}', 'Licença: {}').format(licence), tr('Laid out for a small screen.', 'Formatado para tela pequena.')]

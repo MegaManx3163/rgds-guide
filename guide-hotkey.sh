@@ -18,7 +18,12 @@ if [ -n "${1}" ]; then
   rm -f "${STATE}"
   echo "${1%/*}" >"${STATE%/*}/game.dir"
   echo "${1##*/}" >"${STATE%/*}/game.rom"
-  for guide in "${1%.*}".txt "${1%.*}".htm "${1%.*}".html; do
+  rom_dir="${1%/*}"
+  system="${rom_dir##*/}"
+  name="${1##*/}"
+  mkdir -p "/storage/roms/guides/${system}"
+  own="/storage/roms/guides/${system}/${name%.*}"
+  for guide in "${1%.*}".txt "${1%.*}".htm "${1%.*}".html "${own}".txt "${own}".htm "${own}".html; do
     if [ -f "${guide}" ]; then
       echo "${guide}" >"${STATE}"
       break
@@ -37,6 +42,7 @@ mkdir -p /storage/roms/guides
 export RGDS_LANG="$(sed -n 's/^system.language=//p' /storage/.config/system/configs/system.cfg 2>/dev/null)"
 export RGDS_GAME_DIR="$(cat "${STATE%/*}/game.dir" 2>/dev/null)"
 export RGDS_GAME="$(cat "${STATE%/*}/game.rom" 2>/dev/null)"
+export RGDS_SYSTEM="${RGDS_GAME_DIR##*/}"
 
 export XDG_RUNTIME_DIR=/var/run/0-runtime-dir WAYLAND_DISPLAY=wayland-1 SDL_VIDEODRIVER=wayland
 if [ -f "${STATE}" ]; then set -- "$(cat "${STATE}")"; else set --; fi

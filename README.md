@@ -41,6 +41,7 @@ Nothing else has been tried.
 | Section menu and draggable scrollbar | Worked on the device |
 | L1 + X opens the viewer | Worked on the device |
 | Delete, keyboard, text size, Portuguese screens | Checked on the device with simulated taps and screenshots, not yet by hand |
+| Bookmarks, search with highlighting, grouping by system | Checked on the device with simulated taps and screenshots, not yet by hand |
 | Searching StrategyWiki and downloading one guide (40 pages, 420 pictures) | Worked on the device, run over SSH |
 | Install and uninstall scripts | Worked on the device, run over SSH; not yet from the Ports menu |
 | Closing the viewer when the game exits | Not tested |
@@ -58,6 +59,12 @@ running game (`My Game.sfc` and `My Game.txt` or `.htm`), otherwise a list.
   last game's folder.
 - The X closes it. It reopens where you left off.
 - **Text size:** A- and A+ in the section menu.
+- **Find:** in the section menu; tap a result to jump to it.
+- **Bookmarks:** **+ Mark** in the section menu saves your place. They are listed
+  above the sections; hold one to remove it.
+- **By system:** guides are grouped under their system, the current game's first.
+  Downloads go to `/storage/roms/guides/<system>/`; put your own there too,
+  using the ROM folder's name (`snes`, `psx`, ...).
 - **Delete a guide:** hold it in the list, release, and confirm.
 - **Language:** follows EmulationStation; English and Brazilian Portuguese. The
   guides themselves are not translated.
