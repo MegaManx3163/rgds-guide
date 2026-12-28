@@ -20,50 +20,62 @@ Nothing else has been tried.
 | What | Status |
 |---|---|
 | Guide on the bottom screen, menu or game on the top one | Worked on the device |
-| Showing a text guide | Worked on the device |
-| Showing pictures | Worked on the device with a generated test picture |
-| Converting a saved guide page to text | Worked with one real page |
-| Pictures from a really saved guide page | Not tested yet |
-| Joining several saved pages | Tested on the PC with made-up pages only |
+| Text and pictures from guide pages saved in a browser | Worked on the device |
+| 37 saved sections joined into one guide (759 pictures) | Worked on the device |
+| Section menu and draggable scrollbar | Worked on the device |
+| L1 + X opens the viewer | Worked on the device |
+| Guide list button | Not confirmed |
+| Closing the viewer when the game exits | Not tested |
+| Hotkey still in place after a reboot | Not tested |
 
 ## Use
 
-The viewer takes a UTF-8 text file. On the handheld, over SSH:
+Press **L1 + X** to open or close the viewer. It opens the guide named like the
+running game (`My Game.sfc` and `My Game.txt` or `.htm`), otherwise a list.
+
+- Drag to scroll, flick to coast, or drag the bar on the right edge.
+- The outline button opens the section menu.
+- The three-stripe button lists the guides in `/storage/roms/guides` and in the
+  last game's folder.
+- The X closes it. It reopens where you left off.
+- It never opens the gamepad, so the game keeps the buttons. The game also sees
+  L1 and X when you press them.
+
+### Adding guides
+
+Save a page from your browser as "Webpage, Complete" and copy the `.htm` file
+**and** its `_files` folder to `/storage/roms/guides`, for example over
+ROCKNIX's network share. Do not rename either one. Without the folder there are
+no pictures. Plain UTF-8 `.txt` files work too.
+
+To join several sections into one guide, on the handheld:
 
 ```sh
-export XDG_RUNTIME_DIR=/var/run/0-runtime-dir WAYLAND_DISPLAY=wayland-1 SDL_VIDEODRIVER=wayland
-/storage/rgds-guide/rgds-guide "/storage/roms/snes/My Game.txt"
+cd /storage/roms/guides
+python3 -I /storage/rgds-guide/htm2txt.py "My Game.txt" pages/*.html
 ```
 
-- Drag to scroll, flick to coast.
-- Tap the X in the top-right corner to close it. It reopens where you left off.
-- It never opens the gamepad, so the buttons stay with the game.
+The converter expects the HTML layout of GameFAQs formatted guides. Nothing is
+downloaded.
 
-A line of the form `@img WIDTH HEIGHT path` shows a picture, with the path
-relative to the guide file.
-
-### Converting a page you saved
-
-Save a guide section from your browser as "Webpage, Complete", then:
-
-```sh
-python -I htm2txt.py guide.txt section1.htm section2.htm
-```
-
-The converter expects the HTML layout of GameFAQs formatted guides. It does not
-download anything.
-
-## Build
+## Build and install
 
 Needs [Zig](https://ziglang.org/), curl, tar and SSH access to your handheld.
 
 ```sh
-DEVICE=root@<handheld-ip> ./build.sh
-scp rgds-guide root@<handheld-ip>:/storage/rgds-guide/
+H=root@<handheld-ip>
+DEVICE=$H ./build.sh
+ssh $H mkdir -p /storage/rgds-guide /storage/roms/guides /storage/.config/autostart
+scp rgds-guide htm2txt.py guide-hotkey.sh $H:/storage/rgds-guide/
+scp autostart.sh $H:/storage/.config/autostart/rgds-guide
+ssh $H 'chmod +x /storage/rgds-guide/rgds-guide /storage/rgds-guide/guide-hotkey.sh /storage/.config/autostart/rgds-guide && /storage/.config/autostart/rgds-guide'
 ```
 
-Create `/storage/rgds-guide` on the handheld first. If you still use the default
-ROCKNIX root password, change it.
+`autostart.sh` lays `guide-hotkey.sh` over ROCKNIX's `/usr/bin/game-guides-tool`
+at each boot. To undo it, delete `/storage/.config/autostart/rgds-guide` and
+reboot.
+
+If you still use the default ROCKNIX root password, change it.
 
 ## How the bottom screen works
 
@@ -73,11 +85,8 @@ the bottom screen without giving it focus.
 
 ## Not done yet
 
-- A hotkey to open and close the guide (ROCKNIX's L1 + X still opens its own
-  built-in viewer)
-- Closing the guide when the game exits
-- Choosing between several guides for one game
-- Sending guides to the handheld over the network
+- Getting guides onto the handheld without a computer
+- Removing cached copies of deleted guides
 
 ## Guides and copyright
 

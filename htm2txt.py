@@ -127,10 +127,14 @@ def convert(page, out):
     g.feed(source)
     if not g.out:
         sys.exit('no guide text found in ' + page)
-    contents = re.search(r'class="ftoc">(.*?)</div>', source, re.S)
+    contents = re.search(r'class="ftoc"[^>]*>(.*?)</div>', source, re.S)
     titles = [unescape(t) for t in re.findall(r'<a [^>]*>(.*?)</a>', contents.group(1))] if contents else []
     heading = re.search(r'<h2[^>]*>(.*?)</h2>', source[source.find('id="faqwrap"'):], re.S)
     title = unescape(re.sub(r'<[^>]+>', '', heading.group(1))).strip() if heading else ''
+    # appendix subsections are all headed "Appendix", so prefer the page's own title
+    tab = re.search(r'<title>(.*?)</title>', source, re.S)
+    named = unescape(tab.group(1)).strip() if tab else ''
+    title = next((t for t in titles if named.startswith(t + ' - ')), title)
     place = titles.index(title) if title in titles else len(titles)
     return place, title or os.path.basename(page), '\n'.join(g.out).strip(), g.pictures
 
@@ -140,4 +144,4 @@ out = sys.argv[1]
 parts = sorted((convert(page, out) for page in sys.argv[2:]), key=lambda part: part[0])
 for place, title, text, pictures in parts:
     print(f'{title}: {pictures} pictures')
-open(out, 'w', encoding='utf-8', newline='\n').write('\n\n'.join(part[2] for part in parts) + '\n')
+open(out, 'w', encoding='utf-8', newline='\n').write('\n\n'.join(f'@sec {part[1]}\n{part[2]}' for part in parts) + '\n')
