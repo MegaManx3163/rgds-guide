@@ -1,0 +1,7 @@
+/lib/
+/inc/
+/dl/
+/rgds-guide
+*.bak
+/add_images.py
+/join.py
