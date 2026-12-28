@@ -8,7 +8,7 @@ from html import unescape
 from html.parser import HTMLParser
 from urllib.parse import unquote
 
-WIDTH = 60
+WIDTH = 4000                      # the viewer wraps to the text size
 VOID = {'br', 'hr', 'img', 'input', 'meta', 'link', 'source', 'wbr', 'area', 'col'}
 HEAD = {'h1', 'h2', 'h3', 'h4', 'h5'}
 

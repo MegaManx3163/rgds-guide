@@ -33,6 +33,8 @@ if running; then
 fi
 
 mkdir -p /storage/roms/guides
+# the language chosen in EmulationStation
+export RGDS_LANG="$(sed -n 's/^system.language=//p' /storage/.config/system/configs/system.cfg 2>/dev/null)"
 export RGDS_GAME_DIR="$(cat "${STATE%/*}/game.dir" 2>/dev/null)"
 export RGDS_GAME="$(cat "${STATE%/*}/game.rom" 2>/dev/null)"
 

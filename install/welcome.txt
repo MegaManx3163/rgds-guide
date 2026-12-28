@@ -1,0 +1,12 @@
+INSTALLED / INSTALADO
+---------------------
+
+L1 + X opens and closes this viewer in a game.
+L1 + X abre e fecha este leitor durante um jogo.
+
+Tap the three stripes for your guides, then the arrow to
+download one.
+Toque nos três riscos para ver seus guias, depois na seta
+para baixar um.
+
+Tap the X to close. / Toque no X para fechar.

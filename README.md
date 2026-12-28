@@ -1,10 +1,26 @@
 # rgds-guide
 
+[Português (Brasil)](README.pt-BR.md)
+
 A small, fast game guide viewer for the **Anbernic RG DS** running **ROCKNIX**.
 The game stays on the top screen and the guide sits on the bottom one, scrolled
 by touch.
 
 This is an early prototype, not a finished add-on.
+
+## Install
+
+No computer tools or typing on the handheld needed.
+
+1. Download `rgds-guide.zip` from the
+   [Releases page](https://github.com/MegaManx3163/rgds-guide/releases).
+2. Turn on the handheld's Wi-Fi and file sharing, then open
+   `\\<handheld-ip>\games-roms\ports` on your computer.
+3. Unzip everything into that folder.
+4. On the handheld, update the game list, open **Ports** and run
+   **Install RGDS Guide**. A welcome page appears on the bottom screen.
+
+To remove it, run **Uninstall RGDS Guide**. Your guides are kept.
 
 ## Made with AI
 
@@ -24,12 +40,12 @@ Nothing else has been tried.
 | 37 saved sections joined into one guide (759 pictures) | Worked on the device |
 | Section menu and draggable scrollbar | Worked on the device |
 | L1 + X opens the viewer | Worked on the device |
-| Guide list button | Not confirmed |
+| Delete, keyboard, text size, Portuguese screens | Checked on the device with simulated taps and screenshots, not yet by hand |
 | Searching StrategyWiki and downloading one guide (40 pages, 420 pictures) | Worked on the device, run over SSH |
-| The Download button by touch | Not confirmed |
-| Sites other than StrategyWiki | Not tested |
+| Install and uninstall scripts | Worked on the device, run over SSH; not yet from the Ports menu |
 | Closing the viewer when the game exits | Not tested |
 | Hotkey still in place after a reboot | Not tested |
+| Sites other than StrategyWiki | Not tested |
 
 ## Use
 
@@ -41,13 +57,17 @@ running game (`My Game.sfc` and `My Game.txt` or `.htm`), otherwise a list.
 - The three-stripe button lists the guides in `/storage/roms/guides` and in the
   last game's folder.
 - The X closes it. It reopens where you left off.
+- **Text size:** A- and A+ in the section menu.
+- **Delete a guide:** hold it in the list, release, and confirm.
+- **Language:** follows EmulationStation; English and Brazilian Portuguese. The
+  guides themselves are not translated.
 - It never opens the gamepad, so the game keeps the buttons. The game also sees
   L1 and X when you press them.
 
 ### Downloading guides
 
-In the guide list, the down-arrow button searches for the last game you started.
-Tap a result to download it, with pictures, into `/storage/roms/guides`. It takes
+In the guide list, the down-arrow button opens a keyboard, filled in with the
+last game you started. Change the name if you like, tap search, then tap a result to download it, with pictures, into `/storage/roms/guides`. It takes
 a few minutes for a big guide, and the X cancels.
 
 The sites it searches are listed in `/storage/roms/guides/sources.txt`. StrategyWiki
@@ -77,22 +97,17 @@ python3 -I /storage/rgds-guide/htm2txt.py "My Game.txt" pages/*.html
 The converter expects the HTML layout of GameFAQs formatted guides. GameFAQs
 pages are only ever saved by you in your browser.
 
-## Build and install
+## Build
 
-Needs [Zig](https://ziglang.org/), curl, tar and SSH access to your handheld.
+Needs [Zig](https://ziglang.org/), curl, tar, Python and SSH access to your handheld.
 
 ```sh
-H=root@<handheld-ip>
-DEVICE=$H ./build.sh
-ssh $H mkdir -p /storage/rgds-guide /storage/roms/guides /storage/.config/autostart
-scp rgds-guide htm2txt.py fetch.py sources.txt guide-hotkey.sh $H:/storage/rgds-guide/
-scp autostart.sh $H:/storage/.config/autostart/rgds-guide
-ssh $H 'chmod +x /storage/rgds-guide/rgds-guide /storage/rgds-guide/guide-hotkey.sh /storage/.config/autostart/rgds-guide && /storage/.config/autostart/rgds-guide'
+DEVICE=root@<handheld-ip> ./build.sh
+./release.sh        # makes dist/rgds-guide.zip
 ```
 
-`autostart.sh` lays `guide-hotkey.sh` over ROCKNIX's `/usr/bin/game-guides-tool`
-at each boot. To undo it, delete `/storage/.config/autostart/rgds-guide` and
-reboot.
+The install script lays `guide-hotkey.sh` over ROCKNIX's
+`/usr/bin/game-guides-tool` at each boot; uninstalling puts the original back.
 
 If you still use the default ROCKNIX root password, change it.
 
@@ -104,9 +119,8 @@ the bottom screen without giving it focus.
 
 ## Not done yet
 
-- A ready-made download and install script for other owners
-- An on-screen keyboard, for searching by another name
-- Removing cached copies of deleted guides
+- Translating guides (StrategyWiki is in English)
+- A search source in Portuguese
 
 ## Guides and copyright
 

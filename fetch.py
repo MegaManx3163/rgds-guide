@@ -2,7 +2,8 @@
 # Written by Claude Sonnet 5.6 (Anthropic) with Claude Code, 2026.
 """Find and download a game guide from the wikis listed in sources.txt.
 
-usage: python3 fetch.py search "ROM file name"
+usage: python3 fetch.py name "ROM file name"
+       python3 fetch.py search "name of a game"
        python3 fetch.py get API_URL "Page title"
 
 Talks to the viewer in tab-separated lines:
@@ -24,6 +25,11 @@ SOURCES = os.path.join(GUIDES, 'sources.txt')
 AGENT = 'rgds-guide/0.2 (personal guide viewer for handhelds)'
 PAUSE = 0.5                      # seconds between requests, to go easy on the sites
 MAX_PAGES, MAX_PICTURES, MAX_FILE = 80, 600, 8 * 1024 * 1024
+PORTUGUESE = os.environ.get('RGDS_LANG', '').startswith('pt')
+
+
+def tr(english, portuguese):
+    return portuguese if PORTUGUESE else english
 
 
 def say(*parts):
@@ -64,11 +70,11 @@ def game_name(rom):
     return re.sub(r'\s+-\s+', ': ', name).strip()
 
 
-def search(rom):
-    name, total = game_name(rom), 0
+def search(name):
+    total = 0
     plain = lambda t: re.sub(r'[^a-z0-9]', '', t.lower())
     for source, url in sources():
-        say('P', f'Searching {source} for {name}')
+        say('P', tr('Searching {} for {}', 'Procurando em {} por {}').format(source, name))
         try:
             titles = []
             # the full name first, then without the subtitle
@@ -94,7 +100,7 @@ def search(rom):
         except (OSError, ValueError, KeyError) as error:
             say('P', f'{source}: {error}')
     if not total:
-        say('E', f'Nothing found for "{name}"')
+        say('E', tr('Nothing found for "{}"', 'Nada encontrado para "{}"').format(name))
 
 
 def page_html(url, title):
@@ -150,21 +156,22 @@ def pictures(url, html, folder, seen):
 
 def get(url, title):
     source = next((n for n, u in sources() if u == url), 'wiki')
-    say('P', f'Reading the contents of {title}')
+    say('P', tr('Reading the contents of {}', 'Lendo o índice de {}').format(title))
     rights = api(url, action='query', meta='siteinfo', siprop='rightsinfo')['query']['rightsinfo']
     pages = contents(url, title)
     safe = re.sub(r'[^A-Za-z0-9 .,\'()-]', '', f'{title} ({source})')[:120].strip()
     os.makedirs(GUIDES, exist_ok=True)
     out = os.path.join(GUIDES, safe + '.txt')
-    credit = [f'{title}', f'From {source}: {url.rsplit("/", 1)[0]}',
-              f'License: {rights.get("text") or "see the site"}', 'Laid out for a small screen.']
+    licence = rights.get('text') or tr('see the site', 'veja o site')
+    credit = [title, tr('From {}: {}', 'Fonte {}: {}').format(source, url.rsplit('/', 1)[0]),
+              tr('License: {}', 'Licença: {}').format(licence), tr('Laid out for a small screen.', 'Formatado para tela pequena.')]
     text, seen = ['\n'.join(credit)], set()
     with tempfile.TemporaryDirectory() as tmp:
         files = os.path.join(tmp, 'page_files')
         os.mkdir(files)
         page = os.path.join(tmp, 'page.htm')
         for number, name in enumerate(pages, 1):
-            say('P', f'Page {number} of {len(pages)}, {len(seen)} pictures')
+            say('P', tr('Page {} of {}, {} pictures', 'Página {} de {}, {} imagens').format(number, len(pages), len(seen)))
             try:
                 html = page_html(url, name)
             except (OSError, ValueError, KeyError):
@@ -175,10 +182,10 @@ def get(url, title):
             guide.feed(open(page, encoding='utf-8').read())
             body = '\n'.join(guide.out).strip()
             if len(body) > 40:
-                heading = 'Overview' if name == title else name.split('/', 1)[1]
+                heading = tr('Overview', 'Visão geral') if name == title else name.split('/', 1)[1]
                 text.append(f'@sec {heading}\n{heading.upper()}\n{"-" * min(len(heading), 60)}\n\n{body}')
     if len(text) < 2:
-        say('E', 'That page has no guide text')
+        say('E', tr('That page has no guide text', 'Essa página não tem texto de guia'))
         return
     with open(out, 'w', encoding='utf-8', newline='\n') as f:
         f.write('\n\n'.join(text) + '\n')
@@ -189,11 +196,14 @@ if __name__ == '__main__':
     # a cancelled download still tidies up its temporary files
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
     try:
-        if len(sys.argv) == 3 and sys.argv[1] == 'search':
-            search(sys.argv[2])
-        elif len(sys.argv) == 4 and sys.argv[1] == 'get':
-            get(sys.argv[2], sys.argv[3])
+        args = [a for a in sys.argv[1:] if a]
+        if len(args) == 2 and args[0] == 'name':
+            say('G', game_name(args[1]))
+        elif len(args) == 2 and args[0] == 'search':
+            search(args[1])
+        elif len(args) == 3 and args[0] == 'get':
+            get(args[1], args[2])
         else:
             sys.exit(__doc__)
     except (OSError, ValueError, KeyError) as error:
-        say('E', f'Download failed: {error}')
+        say('E', tr('Download failed: {}', 'Falha no download: {}').format(error))

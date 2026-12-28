@@ -18,68 +18,75 @@
 #define HOME_DIR "/storage/rgds-guide"
 #define MARGIN 12
 #define BUTTON 56
-#define ROW 44                      /* height of an entry in the guide list */
+#define ROW 44                      /* height of an entry in a list */
+#define KEY_TOP 190
+#define KEY_H 56
+#define HOLD_MS 600                 /* touch this long on a guide to delete it */
 
 /* from libSDL2_image */
 extern SDL_Texture *IMG_LoadTexture(SDL_Renderer *renderer, const char *file);
+extern int IMG_SavePNG(SDL_Surface *surface, const char *file);
 
-static char **lines;                /* lines on screen: guide text or list entries */
+enum { GUIDE, MENU, LIST, RESULTS, KEYS, CONFIRM };
+
+static SDL_Renderer *ren;
+static TTF_Font *font;              /* guide text, in the chosen size */
+static TTF_Font *ui;                /* lists and buttons, always the same size */
+static int W = 640, H = 480, line_height, char_width;
+static int portuguese;
+#define T(en, pt) (portuguese ? (pt) : (en))
+
+static int screen = LIST, quit;
+static float scroll_y, menu_y;      /* guide/list position, section menu position */
+
+static char *data;                  /* text of the open guide */
+static char **raw;                  /* its lines as written */
+static int raw_count;
+static char **lines;                /* what is on screen: wrapped text or list entries */
+static int *origin;                 /* raw line each screen line came from */
 static SDL_Texture **cache;
 static int *top;                    /* y of each line; top[count] is the total height */
-static int count, capacity;
-static char *data;                  /* text of the open guide */
-static char dir[1024];              /* its folder, for picture paths */
-static char current[2048];          /* its path; empty while the list is shown */
+static int count, capacity, owned;  /* owned: the lines were allocated by wrap() */
+static char dir[1024];              /* folder of the guide, for picture paths */
+static char current[2048];          /* path of the open guide */
+
 static char **found;                /* guide files, in list order */
-static int found_count;
-static int *section;                /* line number of each section of the guide */
+static int found_count, doomed;     /* doomed: the one waiting to be deleted */
+static int *section;                /* screen line of each section */
 static int section_count;
-static int menu;                    /* the section menu is showing */
 
-#define RESULTS 24
-static struct { char url[256], title[256], label[320]; } result[RESULTS];
+#define RESULTS_MAX 24
+static struct { char url[256], title[256], label[320]; } result[RESULTS_MAX];
 static int result_count;
-static int searching;               /* the list shows download results */
+static char message[320];           /* last error from a search or download */
+static char typed[96];              /* text in the search box */
 
-static int marker(const char *line) { return !strncmp(line, "@sec ", 5); }
+static const int sizes[] = {13, 16, 19, 23};
+static int size_index = 1;
 
-static const char *section_name(int i) {
-    const char *line = lines[section[i]];
-    return marker(line) ? line + 5 : line;
-}
-
-static void add_section(int line) {
-    section = realloc(section, (section_count + 1) * sizeof *section);
-    if (!section) exit(1);
-    section[section_count++] = line;
-}
-
-/* joined guides mark their sections; other text falls back to underlined headings */
-static void find_sections(void) {
-    int i;
-    section_count = 0;
-    for (i = 0; i < count; i++) if (marker(lines[i])) add_section(i);
-    if (section_count > 1) return;
-    section_count = 0;
-    for (i = 0; i + 1 < count; i++)
-        if (*lines[i] && strlen(lines[i + 1]) > 2 && strspn(lines[i + 1], "-=") == strlen(lines[i + 1]))
-            add_section(i);
-}
+/* ---------- the lines on screen ---------- */
 
 static void clear(void) {
     int i;
-    for (i = 0; i < count; i++) if (cache && cache[i]) SDL_DestroyTexture(cache[i]);
-    free(cache); free(top); SDL_free(data);
-    cache = NULL; top = NULL; data = NULL; count = 0; dir[0] = 0;
+    for (i = 0; i < count; i++) {
+        if (cache && cache[i]) SDL_DestroyTexture(cache[i]);
+        if (owned) free(lines[i]);
+    }
+    free(cache); free(top); free(origin);
+    cache = NULL; top = NULL; origin = NULL; count = 0; capacity = 0; owned = 0;
+    free(lines); lines = NULL;
+    section_count = 0;
 }
 
-static void add_line(char *line) {
+static void add_line(char *line, int from) {
     if (count == capacity) {
         capacity = capacity ? capacity * 2 : 1024;
         lines = realloc(lines, capacity * sizeof *lines);
-        if (!lines) exit(1);
+        origin = realloc(origin, capacity * sizeof *origin);
+        if (!lines || !origin) exit(1);
     }
-    lines[count++] = line;
+    lines[count] = line;
+    origin[count++] = from;
 }
 
 static void finish(void) {
@@ -88,26 +95,105 @@ static void finish(void) {
     if (!cache || !top) exit(1);
 }
 
-static int load(const char *path) {
-    size_t size;
-    char *text = SDL_LoadFile(path, &size), *p, *nl;
-    const char *slash = strrchr(path, '/');
-    if (!text) { fprintf(stderr, "cannot read %s\n", path); return 0; }
-    clear();
-    data = text;
-    for (p = data; p < data + size; p = nl + 1) {
-        nl = strchr(p, '\n');
-        if (!nl) nl = data + size;
-        *nl = 0;
-        if (nl > p && nl[-1] == '\r') nl[-1] = 0;
-        add_line(p);
-    }
-    finish();
-    find_sections();
-    fprintf(stderr, "sections: %d\n", section_count);
-    if (slash) snprintf(dir, sizeof dir, "%.*s", (int)(slash - path + 1), path);
-    return 1;
+static int marker(const char *line) { return !strncmp(line, "@sec ", 5); }
+
+/* a picture is a line "@img WIDTH HEIGHT path"; returns the path, or NULL */
+static const char *picture(const char *line, int *w, int *h) {
+    int n = 0;
+    if (sscanf(line, "@img %d %d %n", w, h, &n) < 2 || !n || *w < 1 || *h < 1 || *w > 4096 || *h > 4096)
+        return NULL;
+    return line + n;
 }
+
+/* pictures keep their size unless they are wider than the screen */
+static void fit(int *w, int *h) {
+    int room = W - 2 * MARGIN;
+    if (*w > room) { *h = *h * room / *w; *w = room; }
+}
+
+/* break one raw line to the screen width; list items keep their indent */
+static void wrap(const char *text, int from, int columns) {
+    int indent = (int)strspn(text, " "), first = 1;
+    if (!strncmp(text + indent, "- ", 2)) indent += 2;
+    if (indent > columns / 2) indent = 0;
+    if (marker(text) || !strncmp(text, "@img ", 5)) { add_line(strdup(text), from); return; }
+    do {
+        int pad = first ? 0 : indent, chars = 0, space = -1, n = 0;
+        while (text[n] && chars < columns - pad) {
+            if (text[n] == ' ' && n > 0) space = n;
+            n++;
+            while ((text[n] & 0xC0) == 0x80) n++;   /* rest of a UTF-8 character */
+            chars++;
+        }
+        if (text[n] && text[n] != ' ' && space > 0) n = space;
+        char *piece = malloc(pad + n + 1);
+        if (!piece) exit(1);
+        memset(piece, ' ', pad);
+        memcpy(piece + pad, text, n);
+        piece[pad + n] = 0;
+        add_line(piece, from);
+        text += n;
+        text += strspn(text, " ");
+        first = 0;
+    } while (*text);
+}
+
+/* joined guides mark their sections; other text falls back to underlined headings */
+static void find_sections(void) {
+    int i, pass;
+    section_count = 0;
+    for (pass = 0; pass < 2 && section_count < 2; pass++) {
+        section_count = 0;
+        for (i = 0; i < count; i++) {
+            int heading = pass == 0 ? marker(lines[i]) :
+                i + 1 < count && *lines[i] && strlen(lines[i + 1]) > 2 &&
+                strspn(lines[i + 1], "-=") == strlen(lines[i + 1]);
+            if (!heading) continue;
+            section = realloc(section, (section_count + 1) * sizeof *section);
+            if (!section) exit(1);
+            section[section_count++] = i;
+        }
+    }
+}
+
+static void layout(void) {
+    int i, w, h;
+    top[0] = BUTTON;
+    for (i = 0; i < count; i++) {
+        if (screen == LIST || screen == RESULTS) h = ROW;
+        else if (marker(lines[i])) h = 0;
+        else if (picture(lines[i], &w, &h)) { fit(&w, &h); h += 8; }
+        else h = line_height;
+        top[i + 1] = top[i] + h;
+    }
+}
+
+/* first screen line that is visible at height y */
+static int line_at(float y) {
+    int lo = 0, hi = count;
+    while (lo < hi) { int mid = (lo + hi) / 2; if (top[mid + 1] <= y) lo = mid + 1; else hi = mid; }
+    return lo;
+}
+
+/* wrap the open guide for the current size and show raw line `at` */
+static void reflow(int at) {
+    int i, columns = (W - 2 * MARGIN - 8) / char_width;
+    clear();
+    owned = 1;
+    for (i = 0; i < raw_count; i++) wrap(raw[i], i, columns);
+    finish();
+    layout();
+    find_sections();
+    for (i = 0; i < count && origin[i] < at; i++) ;
+    scroll_y = (float)(top[i] - BUTTON);
+}
+
+static int reading_line(void) {
+    int i = count ? line_at(scroll_y + BUTTON) : 0;
+    return i < count ? origin[i] : 0;
+}
+
+/* ---------- guides ---------- */
 
 static int ends(const char *name, const char *suffix) {
     size_t a = strlen(name), b = strlen(suffix);
@@ -121,7 +207,76 @@ static const char *base(const char *path) {
     return slash ? slash + 1 : path;
 }
 
-/* collect the guides in a folder; deeper also looks one folder down */
+static void save_place(void) {
+    char path[2100];
+    FILE *fp;
+    if ((screen != GUIDE && screen != MENU) || !*current) return;
+    snprintf(path, sizeof path, "%s.line", current);
+    if ((fp = fopen(path, "w"))) { fprintf(fp, "%d\n", reading_line()); fclose(fp); }
+}
+
+static int saved_place(const char *guide) {
+    char path[2100];
+    int at = 0;
+    FILE *fp;
+    snprintf(path, sizeof path, "%s.line", guide);
+    if ((fp = fopen(path, "r"))) { if (fscanf(fp, "%d", &at) != 1) at = 0; fclose(fp); }
+    return at;
+}
+
+/* HTML pages are turned into text once, and again when the page changes */
+static int convert(const char *page, char *out, size_t size) {
+    struct stat a, b;
+    int status = 1;
+    pid_t pid;
+    mkdir(HOME_DIR "/cache", 0755);
+    snprintf(out, size, HOME_DIR "/cache/%s.txt", base(page));
+    if (!stat(page, &a) && !stat(out, &b) && b.st_mtime >= a.st_mtime) return 1;
+    pid = fork();
+    if (pid == 0) {
+        execlp("python3", "python3", "-I", HOME_DIR "/htm2txt.py", out, page, (char *)NULL);
+        _exit(127);
+    }
+    if (pid > 0) waitpid(pid, &status, 0);
+    return pid > 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
+/* open a .txt or .htm guide; returns 0 and changes nothing if it cannot */
+static int open_guide(const char *path) {
+    char file[2048], *text, *p, *nl;
+    const char *slash;
+    size_t size;
+    int cap = 0;
+    if (is_html(path)) {
+        if (!convert(path, file, sizeof file)) return 0;
+    } else snprintf(file, sizeof file, "%s", path);
+    if (!(text = SDL_LoadFile(file, &size))) { fprintf(stderr, "cannot read %s\n", file); return 0; }
+    clear();                            /* before the old text goes away */
+    SDL_free(data); free(raw);
+    data = text; raw = NULL; raw_count = 0;
+    for (p = data; p < data + size; p = nl + 1) {
+        nl = strchr(p, '\n');
+        if (!nl) nl = data + size;
+        *nl = 0;
+        if (nl > p && nl[-1] == '\r') nl[-1] = 0;
+        if (raw_count == cap) {
+            cap = cap ? cap * 2 : 1024;
+            raw = realloc(raw, cap * sizeof *raw);
+            if (!raw) exit(1);
+        }
+        raw[raw_count++] = p;
+    }
+    snprintf(current, sizeof current, "%s", file);
+    slash = strrchr(current, '/');
+    snprintf(dir, sizeof dir, "%.*s", slash ? (int)(slash - current + 1) : 0, current);
+    screen = GUIDE;
+    reflow(saved_place(current));
+    fprintf(stderr, "opened %s: %d lines, %d sections\n", current, count, section_count);
+    return 1;
+}
+
+/* ---------- the guide list ---------- */
+
 static void scan(const char *folder, int deeper) {
     DIR *d = opendir(folder);
     struct dirent *e;
@@ -147,7 +302,6 @@ static int by_name(const void *a, const void *b) {
     return SDL_strcasecmp(base(*(char *const *)a), base(*(char *const *)b));
 }
 
-/* fill the screen with the names of every guide we can find */
 static void show_list(void) {
     const char *game = SDL_getenv("RGDS_GAME_DIR");
     int i;
@@ -157,236 +311,241 @@ static void show_list(void) {
     if (game && *game && strcmp(game, GUIDES)) scan(game, 0);
     if (found_count) qsort(found, found_count, sizeof *found, by_name);
     clear();
-    current[0] = 0;
-    section_count = 0;
-    searching = 0;
-    for (i = 0; i < found_count; i++) add_line((char *)base(found[i]));
+    screen = LIST;
+    scroll_y = 0;
+    for (i = 0; i < found_count; i++) add_line((char *)base(found[i]), i);
     if (!found_count) {
-        add_line("No guides found.");
-        add_line("Put .txt or .htm files in");
-        add_line(GUIDES);
+        add_line((char *)T("No guides yet.", "Nenhum guia ainda."), 0);
+        add_line((char *)T("Tap the arrow to download one.", "Toque na seta para baixar um."), 0);
     }
     finish();
+    layout();
     fprintf(stderr, "list: %d guides\n", found_count);
 }
 
-/* HTML pages are turned into text once, and again when the page changes */
-static int convert(const char *page, char *out, size_t size) {
-    struct stat a, b;
-    int status = 1;
-    pid_t pid;
-    mkdir(HOME_DIR "/cache", 0755);
-    snprintf(out, size, HOME_DIR "/cache/%s.txt", base(page));
-    if (!stat(page, &a) && !stat(out, &b) && b.st_mtime >= a.st_mtime) return 1;
-    pid = fork();
-    if (pid == 0) {
-        execlp("python3", "python3", "-I", HOME_DIR "/htm2txt.py", out, page, (char *)NULL);
-        _exit(127);
+/* delete the files of one folder, then the folder; nothing deeper */
+static void remove_folder(const char *folder) {
+    DIR *d = opendir(folder);
+    struct dirent *e;
+    if (!d) return;
+    while ((e = readdir(d))) {
+        char path[2400];
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        snprintf(path, sizeof path, "%s/%s", folder, e->d_name);
+        unlink(path);
     }
-    if (pid > 0) waitpid(pid, &status, 0);
-    return pid > 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+    closedir(d);
+    rmdir(folder);
 }
 
-static float read_pos(const char *guide) {
-    char pos[2100];
-    float y = 0;
-    FILE *fp;
-    snprintf(pos, sizeof pos, "%s.pos", guide);
-    if ((fp = fopen(pos, "r"))) { if (fscanf(fp, "%f", &y) != 1) y = 0; fclose(fp); }
-    return y;
-}
-
-static void write_pos(float y) {
-    char pos[2100];
-    FILE *fp;
-    if (!*current) return;
-    snprintf(pos, sizeof pos, "%s.pos", current);
-    if ((fp = fopen(pos, "w"))) { fprintf(fp, "%.0f\n", y); fclose(fp); }
-}
-
-/* open a .txt or .htm guide; returns 0 and changes nothing if it cannot */
-static int open_guide(const char *path, float *y) {
-    char text[2048];
-    if (is_html(path)) {
-        if (!convert(path, text, sizeof text)) return 0;
-    } else snprintf(text, sizeof text, "%s", path);
-    if (!load(text)) return 0;
-    snprintf(current, sizeof current, "%s", text);
-    *y = read_pos(current);
-    return 1;
-}
-
-/* a picture is a line "@img WIDTH HEIGHT path"; returns the path, or NULL */
-static const char *picture(const char *line, int *w, int *h) {
-    int n = 0;
-    if (!*current) return NULL;
-    if (sscanf(line, "@img %d %d %n", w, h, &n) < 2 || !n || *w < 1 || *h < 1 || *w > 4096 || *h > 4096)
-        return NULL;
-    return line + n;
-}
-
-/* pictures keep their size unless they are wider than the screen */
-static void fit(int screen, int *w, int *h) {
-    int room = screen - 2 * MARGIN;
-    if (*w > room) { *h = *h * room / *w; *w = room; }
-}
-
-static void layout(int screen, int lh) {
-    int i, w, h;
-    top[0] = 0;
-    for (i = 0; i < count; i++) {
-        if (*current && marker(lines[i])) h = 0;
-        else if (picture(lines[i], &w, &h)) { fit(screen, &w, &h); h += 8; }
-        else h = *current ? lh : ROW;
-        top[i + 1] = top[i] + h;
+/* a guide, its saved place, its pictures and its converted copy */
+static void delete_guide(const char *guide) {
+    char path[2300], stem[2048];
+    const char *dot = strrchr(guide, '.');
+    snprintf(stem, sizeof stem, "%.*s", dot ? (int)(dot - guide) : (int)strlen(guide), guide);
+    unlink(guide);
+    snprintf(path, sizeof path, "%s.line", guide); unlink(path);
+    if (is_html(guide)) {
+        snprintf(path, sizeof path, "%s_files", stem); remove_folder(path);
+        snprintf(path, sizeof path, HOME_DIR "/cache/%s.txt", base(guide)); unlink(path);
+        snprintf(path, sizeof path, HOME_DIR "/cache/%s.txt.line", base(guide)); unlink(path);
+        snprintf(path, sizeof path, HOME_DIR "/cache/%s.img", base(guide)); remove_folder(path);
+    } else {
+        snprintf(path, sizeof path, "%s.img", stem); remove_folder(path);
     }
 }
 
-static void fill(SDL_Renderer *r, int x, int y, int w, int h, int red, int green, int blue) {
+/* ---------- drawing ---------- */
+
+static void fill(int x, int y, int w, int h, int red, int green, int blue) {
     SDL_Rect rect = {x, y, w, h};
-    SDL_SetRenderDrawColor(r, red, green, blue, 255);
-    SDL_RenderFillRect(r, &rect);
+    SDL_SetRenderDrawColor(ren, red, green, blue, 255);
+    SDL_RenderFillRect(ren, &rect);
 }
 
-static void buttons(SDL_Renderer *r, int w) {
+/* one line of text in the interface font; centre: x is the middle */
+static void label(const char *text, int x, int y, int centre) {
+    SDL_Color fg = {225, 225, 215, 255};
+    SDL_Surface *s = *text ? TTF_RenderUTF8_Blended(ui, text, fg) : NULL;
+    if (!s) return;
+    SDL_Texture *t = SDL_CreateTextureFromSurface(ren, s);
+    SDL_Rect d = {centre ? x - s->w / 2 : x, y, s->w, s->h};
+    SDL_RenderCopy(ren, t, NULL, &d);
+    SDL_DestroyTexture(t);
+    SDL_FreeSurface(s);
+}
+
+static void buttons(void) {
     int k, x;
     /* close */
-    fill(r, w - BUTTON, 0, BUTTON, BUTTON, 60, 30, 34);
-    SDL_SetRenderDrawColor(r, 235, 200, 200, 255);
-    SDL_RenderDrawLine(r, w - BUTTON + 18, 18, w - 18, BUTTON - 18);
-    SDL_RenderDrawLine(r, w - 18, 18, w - BUTTON + 18, BUTTON - 18);
+    x = W - BUTTON;
+    fill(x, 0, BUTTON, BUTTON, 60, 30, 34);
+    SDL_SetRenderDrawColor(ren, 235, 200, 200, 255);
+    SDL_RenderDrawLine(ren, x + 18, 18, W - 18, BUTTON - 18);
+    SDL_RenderDrawLine(ren, W - 18, 18, x + 18, BUTTON - 18);
     /* guide list: three stripes */
-    x = w - 2 * BUTTON - 4;
-    fill(r, x, 0, BUTTON, BUTTON, 34, 40, 60);
-    for (k = 0; k < 3; k++) fill(r, x + 16, 18 + k * 9, BUTTON - 32, 3, 200, 210, 235);
-    /* sections: an indented outline */
-    x = w - 3 * BUTTON - 8;
-    if (!*current) {
-        /* download: an arrow onto a tray */
-        if (searching) return;
-        fill(r, x, 0, BUTTON, BUTTON, 30, 52, 44);
-        fill(r, x + 26, 12, 4, 24, 200, 235, 215);
-        for (k = 0; k < 9; k++) fill(r, x + 19 + k, 28 + k, 18 - 2 * k, 1, 200, 235, 215);
-        fill(r, x + 14, 42, BUTTON - 28, 3, 200, 235, 215);
-        return;
-    }
-    fill(r, x, 0, BUTTON, BUTTON, menu ? 60 : 30, menu ? 90 : 52, menu ? 70 : 44);
-    for (k = 0; k < 3; k++) {
-        int in = k ? 8 : 0;
-        fill(r, x + 14 + in, 18 + k * 9, 4, 3, 200, 235, 215);
-        fill(r, x + 22 + in, 18 + k * 9, BUTTON - 36 - in, 3, 200, 235, 215);
-    }
-}
-
-/* the section under the reading position */
-static int here(float y) {
-    int i, at = 0;
-    for (i = 0; i < section_count; i++) if (top[section[i]] <= y + 4) at = i;
-    return at;
-}
-
-static void draw_menu(SDL_Renderer *r, TTF_Font *f, int w, int h, float scroll, float y) {
-    SDL_Color fg = {225, 225, 215, 255};
-    int i, at = here(y);
-    SDL_SetRenderDrawColor(r, 16, 16, 20, 255);
-    SDL_RenderClear(r);
-    for (i = (int)(scroll / ROW); i < section_count; i++) {
-        int row = BUTTON + i * ROW - (int)scroll;
-        SDL_Surface *s;
-        if (row >= h) break;
-        if (i == at) fill(r, 0, row, w, ROW, 38, 58, 48);
-        fill(r, 0, row + ROW - 1, w, 1, 50, 50, 62);
-        s = TTF_RenderUTF8_Blended(f, section_name(i), fg);
-        if (s) {
-            SDL_Texture *t = SDL_CreateTextureFromSurface(r, s);
-            SDL_Rect d = {MARGIN, row + (ROW - s->h) / 2, s->w, s->h};
-            SDL_RenderCopy(r, t, NULL, &d);
-            SDL_DestroyTexture(t);
-            SDL_FreeSurface(s);
+    x = W - 2 * BUTTON - 4;
+    fill(x, 0, BUTTON, BUTTON, 34, 40, 60);
+    for (k = 0; k < 3; k++) fill(x + 16, 18 + k * 9, BUTTON - 32, 3, 200, 210, 235);
+    x = W - 3 * BUTTON - 8;
+    if (screen == GUIDE || screen == MENU) {            /* sections and text size */
+        fill(x, 0, BUTTON, BUTTON, screen == MENU ? 60 : 30, screen == MENU ? 90 : 52, screen == MENU ? 70 : 44);
+        for (k = 0; k < 3; k++) {
+            int in = k ? 8 : 0;
+            fill(x + 14 + in, 18 + k * 9, 4, 3, 200, 235, 215);
+            fill(x + 22 + in, 18 + k * 9, BUTTON - 36 - in, 3, 200, 235, 215);
         }
+    } else if (screen == LIST) {                        /* download: arrow onto a tray */
+        fill(x, 0, BUTTON, BUTTON, 30, 52, 44);
+        fill(x + 26, 12, 4, 24, 200, 235, 215);
+        for (k = 0; k < 9; k++) fill(x + 19 + k, 28 + k, 18 - 2 * k, 1, 200, 235, 215);
+        fill(x + 14, 42, BUTTON - 28, 3, 200, 235, 215);
     }
-    fill(r, 0, 0, w, BUTTON, 16, 16, 20);
-    buttons(r, w);
-    SDL_RenderPresent(r);
 }
 
-static void draw(SDL_Renderer *r, TTF_Font *f, int w, int h, float y) {
+/* the lines of a guide or a list */
+static void draw_lines(void) {
     SDL_Color fg = {225, 225, 215, 255};
-    int lo = 0, hi = count, first, i, k, total = top[count];
-    while (lo < hi) { int mid = (lo + hi) / 2; if (top[mid + 1] <= y) lo = mid + 1; else hi = mid; }
-    first = lo;
-    SDL_SetRenderDrawColor(r, 16, 16, 20, 255);
-    SDL_RenderClear(r);
-    for (i = first; i < count && top[i] < y + h; i++) {
+    int list = screen == LIST || screen == RESULTS;
+    int first = line_at(scroll_y), i, k, total = top[count];
+    for (i = first; i < count && top[i] < scroll_y + H; i++) {
         SDL_Rect d;
-        int pw, ph;
-        const char *src = picture(lines[i], &pw, &ph);
-        if (*current && marker(lines[i])) continue;
+        int pw, ph, y = (int)(top[i] - scroll_y);
+        const char *src = list ? NULL : picture(lines[i], &pw, &ph);
+        if (!list && marker(lines[i])) continue;
         if (src) {
             if (!cache[i]) {
                 char file[2048];
                 snprintf(file, sizeof file, "%s%s", dir, src);
-                cache[i] = IMG_LoadTexture(r, file);
+                cache[i] = IMG_LoadTexture(ren, file);
                 if (!cache[i]) fprintf(stderr, "picture %s: %s\n", file, SDL_GetError());
             }
             if (!cache[i]) continue;
-            fit(w, &pw, &ph);
-            d.w = pw; d.h = ph; d.x = (w - pw) / 2; d.y = (int)(top[i] - y) + 4;
-            SDL_RenderCopy(r, cache[i], NULL, &d);
+            fit(&pw, &ph);
+            d.w = pw; d.h = ph; d.x = (W - pw) / 2; d.y = y + 4;
+            SDL_RenderCopy(ren, cache[i], NULL, &d);
             continue;
         }
-        if (!*current) fill(r, 0, (int)(top[i] - y) + ROW - 1, w, 1, 50, 50, 62);
+        if (list) fill(0, y + ROW - 1, W, 1, 50, 50, 62);
         if (!cache[i] && *lines[i]) {
-            SDL_Surface *s = TTF_RenderUTF8_Blended(f, lines[i], fg);
-            if (s) { cache[i] = SDL_CreateTextureFromSurface(r, s); SDL_FreeSurface(s); }
+            SDL_Surface *s = TTF_RenderUTF8_Blended(list ? ui : font, lines[i], fg);
+            if (s) { cache[i] = SDL_CreateTextureFromSurface(ren, s); SDL_FreeSurface(s); }
         }
         if (!cache[i]) continue;
         SDL_QueryTexture(cache[i], NULL, NULL, &d.w, &d.h);
         d.x = MARGIN;
-        d.y = (int)(top[i] - y) + (*current ? 0 : (ROW - d.h) / 2);
-        SDL_RenderCopy(r, cache[i], NULL, &d);
+        d.y = y + (list ? (ROW - d.h) / 2 : 0);
+        SDL_RenderCopy(ren, cache[i], NULL, &d);
     }
     /* keep only the textures near the visible part */
     for (k = 0; k < count; k++)
         if (cache[k] && (k < first - 200 || k > i + 200)) { SDL_DestroyTexture(cache[k]); cache[k] = NULL; }
-    /* a thumb big enough to see and drag */
-    if (total > h) fill(r, w - 8, (int)(y / (total - h) * (h - BUTTON - 40)) + BUTTON, 8, 40, 130, 130, 160);
-    buttons(r, w);
-    SDL_RenderPresent(r);
+    if (total > H) fill(W - 8, (int)(scroll_y / (total - H) * (H - BUTTON - 40)) + BUTTON, 8, 40, 130, 130, 160);
 }
 
-static void text_at(SDL_Renderer *r, TTF_Font *f, const char *text, int y, int w) {
+static int section_here(void) {
+    int i, at = 0;
+    for (i = 0; i < section_count; i++) if (top[section[i]] <= scroll_y + BUTTON + 4) at = i;
+    return at;
+}
+
+static void draw_menu(void) {
+    int i, at = section_here();
+    char percent[32];
+    for (i = (int)(menu_y / ROW); i < section_count; i++) {
+        int row = BUTTON + i * ROW - (int)menu_y;
+        const char *name = lines[section[i]];
+        if (row >= H) break;
+        if (i == at) fill(0, row, W, ROW, 38, 58, 48);
+        fill(0, row + ROW - 1, W, 1, 50, 50, 62);
+        label(marker(name) ? name + 5 : name, MARGIN, row + 12, 0);
+    }
+    fill(0, 0, W, BUTTON, 16, 16, 20);
+    /* text size: smaller, bigger */
+    fill(0, 0, BUTTON, BUTTON, 44, 44, 56);
+    label("A-", BUTTON / 2, 18, 1);
+    fill(BUTTON + 4, 0, BUTTON, BUTTON, 44, 44, 56);
+    label("A+", BUTTON + 4 + BUTTON / 2, 18, 1);
+    snprintf(percent, sizeof percent, "%d%%", sizes[size_index] * 100 / 16);
+    label(percent, 2 * BUTTON + 20, 18, 0);
+}
+
+static const char *key_rows[] = {"1234567890", "qwertyuiop", "asdfghjkl'", "zxcvbnm:-&"};
+
+static void draw_keys(void) {
+    int r, c;
+    label(T("Search for a guide", "Procurar um guia"), MARGIN, 18, 0);
+    fill(MARGIN, 90, W - 2 * MARGIN, 52, 36, 36, 46);
+    {
+        size_t length = strlen(typed);
+        char shown[128];
+        snprintf(shown, sizeof shown, "%s_", typed + (length > 58 ? length - 58 : 0));
+        label(shown, MARGIN + 8, 106, 0);
+    }
+    for (r = 0; r < 4; r++)
+        for (c = 0; c < 10; c++) {
+            char one[2] = {key_rows[r][c], 0};
+            fill(c * 64 + 2, KEY_TOP + r * KEY_H + 2, 60, KEY_H - 4, 44, 44, 56);
+            label(one, c * 64 + 32, KEY_TOP + r * KEY_H + 18, 1);
+        }
+    r = KEY_TOP + 4 * KEY_H;
+    fill(2, r + 2, 252, KEY_H - 4, 44, 44, 56);
+    label(T("space", "espaço"), 128, r + 18, 1);
+    fill(258, r + 2, 188, KEY_H - 4, 70, 44, 44);
+    label(T("delete", "apagar"), 352, r + 18, 1);
+    fill(450, r + 2, 188, KEY_H - 4, 38, 78, 56);
+    label(T("search", "buscar"), 544, r + 18, 1);
+}
+
+static void draw_confirm(void) {
+    label(T("Delete this guide?", "Apagar este guia?"), W / 2, 110, 1);
+    label(base(found[doomed]), W / 2, 160, 1);
+    fill(60, 280, 240, 80, 90, 36, 40);
+    label(T("Delete", "Apagar"), 180, 310, 1);
+    fill(340, 280, 240, 80, 44, 44, 56);
+    label(T("Cancel", "Cancelar"), 460, 310, 1);
+}
+
+static void paint(void) {
+    SDL_SetRenderDrawColor(ren, 16, 16, 20, 255);
+    SDL_RenderClear(ren);
+    if (screen == MENU) draw_menu();
+    else if (screen == KEYS) draw_keys();
+    else if (screen == CONFIRM) draw_confirm();
+    else draw_lines();
+    buttons();
+}
+
+/* ---------- searching and downloading ---------- */
+
+static void status(const char *text) {
     SDL_Color fg = {225, 225, 215, 255};
-    SDL_Surface *s = TTF_RenderUTF8_Blended_Wrapped(f, text, fg, w - 2 * MARGIN);
+    SDL_SetRenderDrawColor(ren, 16, 16, 20, 255);
+    SDL_RenderClear(ren);
+    SDL_Surface *s = TTF_RenderUTF8_Blended_Wrapped(ui, text, fg, W - 2 * MARGIN);
     if (s) {
-        SDL_Texture *t = SDL_CreateTextureFromSurface(r, s);
-        SDL_Rect d = {MARGIN, y, s->w, s->h};
-        SDL_RenderCopy(r, t, NULL, &d);
+        SDL_Texture *t = SDL_CreateTextureFromSurface(ren, s);
+        SDL_Rect d = {MARGIN, BUTTON + 40, s->w, s->h};
+        SDL_RenderCopy(ren, t, NULL, &d);
         SDL_DestroyTexture(t);
         SDL_FreeSurface(s);
     }
-}
-
-static void status(SDL_Renderer *r, TTF_Font *f, int w, const char *text) {
-    SDL_SetRenderDrawColor(r, 16, 16, 20, 255);
-    SDL_RenderClear(r);
-    text_at(r, f, text, BUTTON + 40, w);
-    text_at(r, f, "Tap the X to cancel.", BUTTON + 160, w);
-    fill(r, w - BUTTON, 0, BUTTON, BUTTON, 60, 30, 34);
-    SDL_SetRenderDrawColor(r, 235, 200, 200, 255);
-    SDL_RenderDrawLine(r, w - BUTTON + 18, 18, w - 18, BUTTON - 18);
-    SDL_RenderDrawLine(r, w - 18, 18, w - BUTTON + 18, BUTTON - 18);
-    SDL_RenderPresent(r);
+    label(T("Tap the X to cancel.", "Toque no X para cancelar."), MARGIN, BUTTON + 170, 0);
+    fill(W - BUTTON, 0, BUTTON, BUTTON, 60, 30, 34);
+    SDL_SetRenderDrawColor(ren, 235, 200, 200, 255);
+    SDL_RenderDrawLine(ren, W - BUTTON + 18, 18, W - 18, BUTTON - 18);
+    SDL_RenderDrawLine(ren, W - 18, 18, W - BUTTON + 18, BUTTON - 18);
+    SDL_RenderPresent(ren);
 }
 
 /* Run fetch.py and follow what it reports, staying responsive to touch.
- * Fills result[] on a search, or out with the path of a downloaded guide.
+ * Fills result[] on a search; out gets a name or the path of a downloaded guide.
  * Returns 0 if cancelled, 1 when the program finished, -1 to quit the viewer. */
-static int fetch(SDL_Renderer *r, TTF_Font *f, int w, int h, const char *mode, const char *a,
-                 const char *b, char *out, size_t size, char *error, size_t error_size) {
+static int fetch(const char *mode, const char *a, const char *b, char *out, size_t size) {
     int fd[2], used = 0, over = 0, answer = 1;
     char buffer[4096];
     pid_t pid;
+    message[0] = 0;
     if (pipe(fd)) return 1;
     pid = fork();
     if (pid == 0) {
@@ -396,13 +555,13 @@ static int fetch(SDL_Renderer *r, TTF_Font *f, int w, int h, const char *mode, c
         _exit(127);
     }
     close(fd[1]);
-    status(r, f, w, "Connecting...");
+    if (strcmp(mode, "name")) status(T("Connecting...", "Conectando..."));
     while (!over && pid > 0) {
         struct pollfd p = {fd[0], POLLIN, 0};
         SDL_Event e;
         while (SDL_PollEvent(&e)) {
             if (e.type == SDL_QUIT) answer = -1, over = 1;
-            else if (e.type == SDL_FINGERUP && e.tfinger.x * w > w - BUTTON && e.tfinger.y * h < BUTTON)
+            else if (e.type == SDL_FINGERUP && e.tfinger.x * W > W - BUTTON && e.tfinger.y * H < BUTTON)
                 answer = 0, over = 1;
         }
         if (over || poll(&p, 1, 100) <= 0) continue;
@@ -415,10 +574,10 @@ static int fetch(SDL_Renderer *r, TTF_Font *f, int w, int h, const char *mode, c
             *end = 0;
             if (line[0] && line[1] == '\t') {
                 char *text = line + 2;
-                if (line[0] == 'P') status(r, f, w, text);
-                else if (line[0] == 'E') snprintf(error, error_size, "%s", text);
+                if (line[0] == 'P') status(text);
+                else if (line[0] == 'E') snprintf(message, sizeof message, "%s", text);
                 else if (line[0] == 'G' && out) snprintf(out, size, "%s", text);
-                else if (line[0] == 'R' && result_count < RESULTS) {
+                else if (line[0] == 'R' && result_count < RESULTS_MAX) {
                     char *title = strchr(text, '\t'), *source = title ? strchr(title + 1, '\t') : NULL;
                     if (source) {
                         *title++ = 0; *source++ = 0;
@@ -443,26 +602,144 @@ static int fetch(SDL_Renderer *r, TTF_Font *f, int w, int h, const char *mode, c
     return answer;
 }
 
-/* show the search results, or why there are none */
-static void show_results(const char *error) {
+static void show_results(void) {
     int i;
     clear();
-    current[0] = 0;
-    section_count = 0;
-    searching = 1;
-    for (i = 0; i < result_count; i++) add_line(result[i].label);
-    if (!result_count) add_line((char *)(*error ? error : "Nothing found."));
+    screen = RESULTS;
+    scroll_y = 0;
+    for (i = 0; i < result_count; i++) add_line(result[i].label, i);
+    if (!result_count) {
+        add_line((char *)(*message ? message : T("Nothing found.", "Nada encontrado.")), 0);
+        add_line((char *)T("Tap here to try another name.", "Toque aqui para tentar outro nome."), 0);
+    }
     finish();
+    layout();
+}
+
+static void open_keys(void) {
+    const char *game = SDL_getenv("RGDS_GAME");
+    if (!*typed && game && *game && fetch("name", game, "", typed, sizeof typed) < 0) quit = 1;
+    screen = KEYS;
+}
+
+/* ---------- touch ---------- */
+
+static void set_size(int step) {
+    int at = reading_line(), next = size_index + step;
+    FILE *fp;
+    if (next < 0 || next >= (int)(sizeof sizes / sizeof *sizes)) return;
+    size_index = next;
+    TTF_CloseFont(font);
+    if (!(font = TTF_OpenFont(FONT, sizes[size_index]))) exit(1);
+    line_height = TTF_FontLineSkip(font);
+    TTF_SizeUTF8(font, "M", &char_width, NULL);
+    reflow(at);
+    if ((fp = fopen(HOME_DIR "/text-size", "w"))) { fprintf(fp, "%d\n", size_index); fclose(fp); }
+}
+
+static void open_menu(void) {
+    screen = MENU;
+    menu_y = (float)(section_here() * ROW - 3 * ROW);
+    if (menu_y > BUTTON + section_count * ROW - H) menu_y = (float)(BUTTON + section_count * ROW - H);
+    if (menu_y < 0) menu_y = 0;
+}
+
+/* a touch that did not move; held is how long it lasted */
+static void tap(int x, int y, Uint32 held) {
+    int top_button = y < BUTTON ? (x > W - BUTTON ? 1 : x > W - 2 * BUTTON - 4 ? 2 :
+                                   x > W - 3 * BUTTON - 8 ? 3 : 0) : 0;
+    if (top_button == 1) { quit = 1; return; }
+    if (top_button == 2) { save_place(); show_list(); return; }
+    switch (screen) {
+    case GUIDE:
+        if (top_button == 3) open_menu();
+        break;
+    case MENU:
+        if (top_button == 3) screen = GUIDE;
+        else if (y < BUTTON && x < BUTTON) { set_size(-1); open_menu(); }
+        else if (y < BUTTON && x < 2 * BUTTON + 4) { set_size(1); open_menu(); }
+        else if (y >= BUTTON) {
+            int row = (int)((y - BUTTON + menu_y) / ROW);
+            if (row >= 0 && row < section_count) { scroll_y = (float)(top[section[row]] - BUTTON); screen = GUIDE; }
+        }
+        break;
+    case LIST: {
+        if (top_button == 3) { typed[0] = 0; open_keys(); break; }
+        int row = (int)((y + scroll_y - BUTTON) / ROW);
+        if (y + scroll_y < BUTTON || row >= found_count) break;
+        if (held >= HOLD_MS) { doomed = row; screen = CONFIRM; }
+        else if (!open_guide(found[row])) status(T("Could not open that guide.", "Não foi possível abrir o guia."));
+        break;
+    }
+    case CONFIRM:
+        if (y >= 280 && y < 360 && x >= 60 && x < 300) { delete_guide(found[doomed]); show_list(); }
+        else if (y >= 280 && y < 360 && x >= 340 && x < 580) show_list();
+        break;
+    case RESULTS: {
+        int row = (int)((y + scroll_y - BUTTON) / ROW), done;
+        char path[2048] = "";
+        if (!result_count) { open_keys(); break; }
+        if (row < 0 || row >= result_count) break;
+        done = fetch("get", result[row].url, result[row].title, path, sizeof path);
+        if (done < 0) quit = 1;
+        else if (done && !(*path && open_guide(path))) { result_count = 0; show_results(); }
+        break;
+    }
+    case KEYS: {
+        size_t n = strlen(typed);
+        int r = (y - KEY_TOP) / KEY_H;
+        if (y < KEY_TOP) break;
+        if (r < 4) {
+            if (n + 1 < sizeof typed && x / 64 < 10) { typed[n] = key_rows[r][x / 64]; typed[n + 1] = 0; }
+        } else if (r == 4 && x < 256) {
+            if (n && n + 1 < sizeof typed) { typed[n] = ' '; typed[n + 1] = 0; }
+        } else if (r == 4 && x < 448) {
+            if (n) {                                    /* a whole UTF-8 character */
+                do n--; while (n && (typed[n] & 0xC0) == 0x80);
+                typed[n] = 0;
+            }
+        } else if (r == 4 && n) {
+            result_count = 0;
+            int done = fetch("search", typed, "", NULL, 0);
+            if (done < 0) quit = 1;
+            else if (done) show_results();
+        }
+        break;
+    }
+    }
+}
+
+/* For checking the screens without a finger: RGDS_TEST="x,y,ms;..." are taps,
+ * and the screen is saved to RGDS_SHOT after them. */
+static void self_test(const char *taps) {
+    int x, y, ms, n;
+    const char *shot = SDL_getenv("RGDS_SHOT");
+    while (sscanf(taps, "%d,%d,%d%n", &x, &y, &ms, &n) == 3) {
+        paint();
+        tap(x, y, (Uint32)ms);
+        taps += n;
+        if (*taps == ';') taps++;
+    }
+    paint();
+    if (shot) {
+        SDL_Surface *s = SDL_CreateRGBSurfaceWithFormat(0, W, H, 32, SDL_PIXELFORMAT_ARGB8888);
+        if (s && !SDL_RenderReadPixels(ren, NULL, s->format->format, s->pixels, s->pitch)) IMG_SavePNG(s, shot);
+        SDL_FreeSurface(s);
+    }
 }
 
 int main(int argc, char **argv) {
-    int display = -1, i, w, h, lh, run = 1, dirty = 1;
-    float y = 0, vel = 0, moved = 0, max, menu_y = 0;
-    float *scroll;                   /* whichever screen is being scrolled */
-    int dragging = 0;                /* finger is on the scrollbar */
-    static char error[320];
-    Uint32 last_move = 0;
+    int display = -1, i, dirty = 1, dragging = 0;
+    float vel = 0, moved = 0, max, *scroll;
+    Uint32 down = 0, last_move = 0;
+    const char *lang = SDL_getenv("RGDS_LANG"), *test = SDL_getenv("RGDS_TEST");
+    FILE *fp;
 
+    portuguese = lang && !strncmp(lang, "pt", 2);
+    if ((fp = fopen(HOME_DIR "/text-size", "r"))) {
+        if (fscanf(fp, "%d", &size_index) != 1 || size_index < 0 || size_index > 3) size_index = 1;
+        fclose(fp);
+    }
     /* ROCKNIX keeps this class on the bottom screen, without focus */
     SDL_setenv("SDL_VIDEO_WAYLAND_WMCLASS", "rocknix-bottom-app", 1);
     SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
@@ -479,28 +756,27 @@ int main(int argc, char **argv) {
 
     SDL_Window *win = SDL_CreateWindow("rgds-guide", SDL_WINDOWPOS_CENTERED_DISPLAY(display),
         SDL_WINDOWPOS_CENTERED_DISPLAY(display), 640, 480, SDL_WINDOW_FULLSCREEN_DESKTOP);
-    SDL_Renderer *r = win ? SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC) : NULL;
-    TTF_Font *f = TTF_OpenFont(FONT, 16);
-    if (!r || !f) { fprintf(stderr, "%s\n", SDL_GetError()); return 1; }
-    lh = TTF_FontLineSkip(f);
-    SDL_GetRendererOutputSize(r, &w, &h);
+    ren = win ? SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC) : NULL;
+    font = TTF_OpenFont(FONT, sizes[size_index]);
+    ui = TTF_OpenFont(FONT, 16);
+    if (!ren || !font || !ui) { fprintf(stderr, "%s\n", SDL_GetError()); return 1; }
+    line_height = TTF_FontLineSkip(font);
+    TTF_SizeUTF8(font, "M", &char_width, NULL);
+    SDL_GetRendererOutputSize(ren, &W, &H);
 
-    if (argc < 2 || !open_guide(argv[1], &y)) show_list();
-    layout(w, lh);
+    if (argc < 2 || !open_guide(argv[1])) show_list();
+    if (test) { self_test(test); quit = 1; }
 
-    while (run) {
+    while (!quit) {
         SDL_Event e;
         int got;
-        scroll = menu ? &menu_y : &y;
-        max = (float)(menu ? BUTTON + section_count * ROW - h : top[count] - h);
+        scroll = screen == MENU ? &menu_y : &scroll_y;
+        max = screen == MENU ? (float)(BUTTON + section_count * ROW - H) :
+              screen == KEYS || screen == CONFIRM ? *scroll : (float)(top[count] - H);
         if (max < 0) max = 0;
         if (*scroll < 0) { *scroll = 0; vel = 0; }
         if (*scroll > max) { *scroll = max; vel = 0; }
-        if (dirty) {
-            if (menu) draw_menu(r, f, w, h, menu_y, y);
-            else draw(r, f, w, h, y);
-            dirty = 0;
-        }
+        if (dirty) { paint(); SDL_RenderPresent(ren); dirty = 0; }
         /* sleep until something happens, unless a flick is still coasting */
         got = vel != 0 ? SDL_WaitEventTimeout(&e, 16) : SDL_WaitEvent(&e);
         if (!got) {
@@ -508,70 +784,29 @@ int main(int argc, char **argv) {
             continue;
         }
         do {
-            if (e.type == SDL_QUIT) run = 0;
-            else if (e.type == SDL_WINDOWEVENT) { SDL_GetRendererOutputSize(r, &w, &h); layout(w, lh); dirty = 1; }
+            if (e.type == SDL_QUIT) quit = 1;
+            else if (e.type == SDL_WINDOWEVENT) { SDL_GetRendererOutputSize(ren, &W, &H); dirty = 1; }
             else if (e.type == SDL_FINGERDOWN) {
-                vel = 0; moved = 0;
-                dragging = !menu && *current && e.tfinger.x * w > w - 40 && e.tfinger.y * h > BUTTON;
-            }
-            else if (e.type == SDL_FINGERMOTION && dragging) {
-                float part = (e.tfinger.y * h - BUTTON - 20) / (h - BUTTON - 40);
-                y = part * (top[count] - h); moved = 100; dirty = 1;
-            }
-            else if (e.type == SDL_FINGERMOTION) {
-                float d = -e.tfinger.dy * h;
+                vel = 0; moved = 0; down = e.tfinger.timestamp;
+                dragging = screen == GUIDE && e.tfinger.x * W > W - 40 && e.tfinger.y * H > BUTTON;
+            } else if (e.type == SDL_FINGERMOTION && dragging) {
+                float part = (e.tfinger.y * H - BUTTON - 20) / (H - BUTTON - 40);
+                scroll_y = part * (top[count] - H); moved = 100; dirty = 1;
+            } else if (e.type == SDL_FINGERMOTION && screen != KEYS && screen != CONFIRM) {
+                float d = -e.tfinger.dy * H;
                 *scroll += d; vel = d; moved += SDL_fabsf(d); last_move = e.tfinger.timestamp; dirty = 1;
             } else if (e.type == SDL_FINGERUP) {
-                float tx = e.tfinger.x * w, ty = e.tfinger.y * h;
-                if (dragging) { dragging = 0; vel = 0; continue; }
-                if (moved >= 10) {
-                    if (e.tfinger.timestamp - last_move > 60) vel = 0;
-                    continue;
-                }
-                vel = 0;
-                if (ty < BUTTON && tx > w - BUTTON) run = 0;
-                else if (ty < BUTTON && tx > w - 2 * BUTTON - 4) {
-                    write_pos(y);
-                    menu = 0;
-                    show_list(); layout(w, lh); y = 0; dirty = 1;
-                } else if (ty < BUTTON && tx > w - 3 * BUTTON - 8 && *current) {
-                    menu = !menu && section_count;
-                    menu_y = (float)(here(y) * ROW - 3 * ROW);
+                if (dragging) { dragging = 0; vel = 0; }
+                else if (moved >= 10) { if (e.tfinger.timestamp - last_move > 60) vel = 0; }
+                else {
+                    vel = 0;
+                    tap((int)(e.tfinger.x * W), (int)(e.tfinger.y * H), e.tfinger.timestamp - down);
                     dirty = 1;
-                } else if (ty < BUTTON && tx > w - 3 * BUTTON - 8 && !*current && !searching) {
-                    const char *game = SDL_getenv("RGDS_GAME");
-                    int done = 1;
-                    result_count = 0; error[0] = 0;
-                    if (game && *game)
-                        done = fetch(r, f, w, h, "search", game, NULL, NULL, 0, error, sizeof error);
-                    else snprintf(error, sizeof error, "Start a game first.");
-                    if (done < 0) run = 0;
-                    else if (done) show_results(error);
-                    layout(w, lh); y = 0; dirty = 1;
-                } else if (searching) {
-                    int row = (int)((ty + y) / ROW);
-                    char path[2048] = "";
-                    if (row < 0 || row >= result_count) continue;
-                    error[0] = 0;
-                    int done = fetch(r, f, w, h, "get", result[row].url, result[row].title,
-                                     path, sizeof path, error, sizeof error);
-                    if (done < 0) run = 0;
-                    else if (done && *path && open_guide(path, &y)) searching = 0;
-                    else if (done) { result_count = 0; show_results(error); y = 0; }
-                    layout(w, lh); dirty = 1;
-                } else if (menu) {
-                    int row = (int)((ty - BUTTON + menu_y) / ROW);
-                    if (ty >= BUTTON && row >= 0 && row < section_count) {
-                        y = (float)top[section[row]]; menu = 0; dirty = 1;
-                    }
-                } else if (!*current) {
-                    int row = (int)((ty + y) / ROW);
-                    if (row >= 0 && row < found_count && open_guide(found[row], &y)) { layout(w, lh); dirty = 1; }
                 }
             }
-        } while (SDL_PollEvent(&e));
+        } while (!quit && SDL_PollEvent(&e));
     }
-    write_pos(y);
+    if (!test) save_place();
     SDL_Quit();
     return 0;
 }
