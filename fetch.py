@@ -12,7 +12,7 @@ Talks to the viewer in tab-separated lines:
   G path               the finished guide
   E text               what went wrong
 """
-import json, os, re, signal, sys, tempfile, time
+import json, os, re, shutil, signal, sys, tempfile, time
 import urllib.error, urllib.parse, urllib.request
 from html import unescape
 
@@ -71,7 +71,7 @@ def game_name(rom):
 
 
 def search(name):
-    total = 0
+    total, empty = 0, []
     plain = lambda t: re.sub(r'[^a-z0-9]', '', t.lower())
     for source, url in sources():
         say('P', tr('Searching {} for {}', 'Procurando em {} por {}').format(source, name))
@@ -94,13 +94,37 @@ def search(name):
             kept = {}
             for title in titles:
                 kept.setdefault(plain(title), title)
-            for title in list(kept.values())[:6]:
-                say('R', url, title, source)
+            shown = 0
+            for title in list(kept.values())[:12]:
+                pages = written_pages(url, title)
+                if not pages:
+                    empty.append(title)
+                    continue
+                count = tr('{} pages', '{} páginas') if pages > 1 else tr('1 page', '1 página')
+                say('R', url, title, f'{source} ({count.format(pages)})')
                 total += 1
+                shown += 1
+                if shown == 6:
+                    break
         except (OSError, ValueError, KeyError) as error:
             say('P', f'{source}: {error}')
-    if not total:
+    if not total and empty:
+        say('E', tr('No walkthrough written yet for "{}"', 'Ainda não há detonado escrito para "{}"').format(name))
+    elif not total:
         say('E', tr('Nothing found for "{}"', 'Nada encontrado para "{}"').format(name))
+
+
+def written_pages(url, title):
+    """How many pages of this guide really exist. 0 means an empty shell: a cover
+    page and a list of chapters that nobody has written yet."""
+    listed = api(url, action='query', list='allpages', apprefix=title + '/', aplimit=MAX_PAGES,
+                 apfilterredir='nonredirects')['query']['allpages']
+    subpages = [p for p in listed if not p['title'].endswith('/Table of Contents')]
+    if subpages:
+        return len(subpages) + 1
+    # a guide on a single page has to have some length to it
+    info = api(url, action='query', titles=title, prop='info')['query']['pages']
+    return 1 if any(page.get('length', 0) > 3000 for page in info.values()) else 0
 
 
 def page_html(url, title):
@@ -168,7 +192,7 @@ def get(url, title):
     licence = rights.get('text') or tr('see the site', 'veja o site')
     credit = [title, tr('From {}: {}', 'Fonte {}: {}').format(source, url.rsplit('/', 1)[0]),
               tr('License: {}', 'Licença: {}').format(licence), tr('Laid out for a small screen.', 'Formatado para tela pequena.')]
-    text, seen = ['\n'.join(credit)], set()
+    text, seen, written = ['\n'.join(credit)], set(), 0
     with tempfile.TemporaryDirectory() as tmp:
         files = os.path.join(tmp, 'page_files')
         os.mkdir(files)
@@ -184,10 +208,16 @@ def get(url, title):
             guide = htm2txt.Guide(page, out)
             guide.feed(open(page, encoding='utf-8').read())
             body = '\n'.join(guide.out).strip()
+            if len(body) > (300 if len(pages) > 1 else 3000) and name != title and not name.endswith('/Table of Contents'):
+                written += 1
+            elif len(pages) == 1 and len(body) > 3000:
+                written += 1
             if len(body) > 40:
                 heading = tr('Overview', 'Visão geral') if name == title else name.split('/', 1)[1]
                 text.append(f'@sec {heading}\n{heading.upper()}\n{"-" * min(len(heading), 60)}\n\n{body}')
-    if len(text) < 2:
+    if not written:
+        if not os.path.exists(out):       # leave no half-made picture folder behind
+            shutil.rmtree(os.path.splitext(out)[0] + '.img', ignore_errors=True)
         say('E', tr('That page has no guide text', 'Essa página não tem texto de guia'))
         return
     with open(out, 'w', encoding='utf-8', newline='\n') as f:
