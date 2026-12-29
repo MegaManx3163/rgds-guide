@@ -21,6 +21,21 @@ Não precisa de ferramentas no computador nem digitar nada no console.
 
 Para remover, execute **Uninstall RGDS Guide**. Seus guias são mantidos.
 
+### Opcional: navegador para o GameFAQs
+
+Execute **Install GameFAQs Browser** em Ports. Ele baixa o Mozilla Firefox (cerca
+de 80 MB, 400 MB instalado) e adiciona o botão **GameFAQs** à lista de guias.
+
+1. Abra um jogo, aperte **L1 + X**, toque nos três riscos e em **GameFAQs**.
+2. Encontre um guia tocando nos links. Não é possível digitar, porque a janela
+   nunca tira o foco do jogo.
+3. Toque em **Salvar nos guias** em cada seção desejada. Ele guarda a página que
+   você está vendo, como Ctrl+S, e nunca abre outras páginas sozinho.
+4. Toque em **X**. As seções salvas viram um único guia na lista.
+
+O Firefox fica fixo na versão testada e não se atualiza, portanto não recebe
+correções de segurança. Use-o apenas para guias.
+
 ## Uso
 
 Aperte **L1 + X** para abrir ou fechar. Ele abre o guia com o mesmo nome do jogo

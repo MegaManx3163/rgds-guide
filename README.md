@@ -22,6 +22,22 @@ No computer tools or typing on the handheld needed.
 
 To remove it, run **Uninstall RGDS Guide**. Your guides are kept.
 
+### Optional: GameFAQs browser
+
+Run **Install GameFAQs Browser** from Ports. It downloads Mozilla Firefox (about
+80 MB, 400 MB installed) from Mozilla and adds a **GameFAQs** button to the guide
+list.
+
+1. Start a game, press **L1 + X**, then tap the three stripes and **GameFAQs**.
+2. Find a guide by tapping links. Typing does not work, because the window never
+   takes focus from the game.
+3. Tap **Save to guides** on each section you want. It keeps the page you are
+   looking at, like Ctrl+S, and never opens other pages by itself.
+4. Tap **X**. The saved sections are one guide in your list.
+
+Firefox is pinned to the tested version and does not update itself, so it will not
+receive security fixes. Use it for guides only.
+
 ## Made with AI
 
 The code and this README were written by an AI, **Claude Sonnet 5.6**
@@ -44,6 +60,8 @@ Nothing else has been tried.
 | Bookmarks, search with highlighting, grouping by system | Checked on the device with simulated taps and screenshots, not yet by hand |
 | Searching StrategyWiki and downloading one guide (40 pages, 420 pictures) | Worked on the device, run over SSH |
 | Install and uninstall scripts | Worked on the device, run over SSH; not yet from the Ports menu |
+| GameFAQs browser and Save to guides, on a formatted and a plain-text guide | Worked on the device |
+| Installing the browser with the Ports script | Checked over SSH, not yet from the Ports menu |
 | Closing the viewer when the game exits | Not tested |
 | Hotkey still in place after a reboot | Not tested |
 | Sites other than StrategyWiki | Not tested |

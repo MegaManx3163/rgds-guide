@@ -5,7 +5,12 @@ set -eu
 cd "$(dirname "$0")"
 "${PYTHON:-python3}" - <<'PY'
 import os, zipfile
-files = {'Install RGDS Guide.sh': 'install/install.sh', 'Uninstall RGDS Guide.sh': 'install/uninstall.sh'}
+files = {'Install RGDS Guide.sh': 'install/install.sh', 'Uninstall RGDS Guide.sh': 'install/uninstall.sh',
+         'Install GameFAQs Browser.sh': 'install/get-browser.sh'}
+for name, source in [('autoconfig.js', 'browser/autoconfig.js'), ('rgds.cfg', 'browser/rgds.cfg'),
+                     ('policies.json', 'browser/policies.json'), ('user.js', 'browser/user.js'),
+                     ('browser', 'browser/browser.sh')]:
+    files['rgds-guide-files/browser/' + name] = source
 for name, source in [('rgds-guide', 'rgds-guide'), ('htm2txt.py', 'htm2txt.py'), ('fetch.py', 'fetch.py'),
                      ('sources.txt', 'sources.txt'), ('guide-hotkey', 'guide-hotkey.sh'), ('autostart', 'autostart.sh'),
                      ('welcome.txt', 'install/welcome.txt'), ('LICENSE', 'LICENSE')]:

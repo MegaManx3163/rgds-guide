@@ -32,6 +32,13 @@ if [ -n "${1}" ]; then
   exit 0
 fi
 
+# the same buttons close the GameFAQs browser
+if pgrep -f rgds-browser/profile >/dev/null; then
+  pkill -f rgds-browser/browser.sh
+  pkill -f rgds-browser/profile
+  exit 0
+fi
+
 if running; then
   close_viewer
   exit 0

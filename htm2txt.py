@@ -74,7 +74,7 @@ class Guide(HTMLParser):
     def handle_starttag(self, tag, attrs):
         a = dict(attrs)
         if self.start is None:
-            if a.get('id') == 'faqwrap':
+            if a.get('id') in ('faqwrap', 'faqtext'):     # formatted and plain-text guides
                 self.start = len(self.stack)
         elif self.skip is None:
             # the in-page table of contents is only links, so leave it out
@@ -134,7 +134,7 @@ def convert(page, out):
     contents = re.search(r'class="ftoc"[^>]*>(.*?)</div>', source, re.S)
     titles = [unescape(t) for t in re.findall(r'<a [^>]*>(.*?)</a>', contents.group(1))] if contents else []
     heading = re.search(r'<h2[^>]*>(.*?)</h2>', source[source.find('id="faqwrap"'):], re.S)
-    title = unescape(re.sub(r'<[^>]+>', '', heading.group(1))).strip() if heading else ''
+    title = unescape(re.sub(r'<[^>]+>', '', heading.group(1))).strip() if heading and contents else ''
     # appendix subsections are all headed "Appendix", so prefer the page's own title
     tab = re.search(r'<title>(.*?)</title>', source, re.S)
     named = unescape(tab.group(1)).strip() if tab else ''
@@ -146,7 +146,10 @@ if __name__ == '__main__':
     if len(sys.argv) < 3:
         sys.exit(__doc__)
     out = sys.argv[1]
-    parts = sorted((convert(page, out) for page in sys.argv[2:]), key=lambda part: part[0])
+    shutil.rmtree(os.path.splitext(out)[0] + '.img', ignore_errors=True)
+    natural = lambda p: [int(x) if x.isdigit() else x.lower() for x in re.split(r'(\d+)', os.path.splitext(p)[0])]
+    pages = sorted(sys.argv[2:], key=natural)
+    parts = sorted((convert(page, out) for page in pages), key=lambda part: part[0])
     for place, title, text, pictures in parts:
         print(f'{title}: {pictures} pictures')
-    open(out, 'w', encoding='utf-8', newline='\n').write('\n\n'.join(f'@sec {part[1]}\n{part[2]}' for part in parts) + '\n')
+    open(out, 'w', encoding='utf-8', newline='\n').write('\n\n'.join(f'@sec {part[1]}\n{part[2]}' if len(parts) > 1 else part[2] for part in parts) + '\n')

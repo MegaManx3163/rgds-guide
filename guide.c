@@ -21,6 +21,7 @@
 #define ROW 44                      /* height of an entry in a list */
 #define KEY_TOP 190
 #define KEY_H 56
+#define BROWSER "/storage/rgds-browser/firefox/firefox"
 #define HOLD_MS 600                 /* touch this long on a guide to delete it */
 
 /* from libSDL2_image */
@@ -69,8 +70,27 @@ static char highlight[96];          /* words to mark in the text after a search 
 static int marks[MARKS_MAX];        /* bookmarked raw lines of the open guide */
 static int mark_count;
 
-static const int sizes[] = {13, 16, 19, 23};
+static const int sizes[] = {12, 16, 19, 23};
 static int size_index = 1;
+static int fixed_width;             /* an 80-column text guide: keeps its own size */
+
+static const char *size_file(void) {
+    return fixed_width ? HOME_DIR "/text-size-fixed" : HOME_DIR "/text-size";
+}
+
+/* the saved size; text guides start small so their columns fit */
+static void use_size(void) {
+    FILE *fp;
+    size_index = fixed_width ? 0 : 1;
+    if ((fp = fopen(size_file(), "r"))) {
+        if (fscanf(fp, "%d", &size_index) != 1 || size_index < 0 || size_index > 3) size_index = fixed_width ? 0 : 1;
+        fclose(fp);
+    }
+    if (font) TTF_CloseFont(font);
+    if (!(font = TTF_OpenFont(FONT, sizes[size_index]))) exit(1);
+    line_height = TTF_FontLineSkip(font);
+    TTF_SizeUTF8(font, "M", &char_width, NULL);
+}
 
 /* ---------- the lines on screen ---------- */
 
@@ -281,6 +301,15 @@ static int open_guide(const char *path) {
     snprintf(dir, sizeof dir, "%.*s", slash ? (int)(slash - current + 1) : 0, current);
     screen = GUIDE;
     highlight[0] = 0;
+    {
+        int i, wide = 0, longer = 0;
+        for (i = 0; i < raw_count; i++) {
+            size_t n = strlen(raw[i]);
+            if (n > 90) longer++; else if (n > 66) wide++;
+        }
+        fixed_width = wide > 20 && longer < wide / 10;
+    }
+    use_size();
     reflow(saved_place(current));
     load_marks();
     fprintf(stderr, "opened %s: %d lines, %d sections\n", current, count, section_count);
@@ -530,6 +559,10 @@ static void buttons(void) {
         fill(x + 26, 12, 4, 24, 200, 235, 215);
         for (k = 0; k < 9; k++) fill(x + 19 + k, 28 + k, 18 - 2 * k, 1, 200, 235, 215);
         fill(x + 14, 42, BUTTON - 28, 3, 200, 235, 215);
+        if (!access(BROWSER, X_OK)) {                   /* only with the optional browser */
+            fill(W - 5 * BUTTON - 20, 0, 2 * BUTTON + 8, BUTTON, 40, 48, 92);
+            label("GameFAQs", W - 4 * BUTTON - 16, 18, 1);
+        }
     }
 }
 
@@ -794,7 +827,7 @@ static void set_size(int step) {
     line_height = TTF_FontLineSkip(font);
     TTF_SizeUTF8(font, "M", &char_width, NULL);
     reflow(at);
-    if ((fp = fopen(HOME_DIR "/text-size", "w"))) { fprintf(fp, "%d\n", size_index); fclose(fp); }
+    if ((fp = fopen(size_file(), "w"))) { fprintf(fp, "%d\n", size_index); fclose(fp); }
 }
 
 static void open_menu(void) {
@@ -843,6 +876,16 @@ static void tap(int x, int y, Uint32 held) {
     }
     case LIST: {
         if (top_button == 3) { typed[0] = 0; open_keys(); break; }
+        if (y < BUTTON && x > W - 5 * BUTTON - 20 && x <= W - 3 * BUTTON - 12 && !access(BROWSER, X_OK)) {
+            /* the browser takes over the bottom screen and starts us again when closed */
+            if (fork() == 0) {
+                setsid();
+                execl("/bin/bash", "bash", "/storage/rgds-browser/browser.sh", (char *)NULL);
+                _exit(127);
+            }
+            quit = 1;
+            break;
+        }
         int row = (int)((y + scroll_y - BUTTON) / ROW);
         if (y + scroll_y < BUTTON || row >= count || (row = origin[row]) < 0) break;
         if (held >= HOLD_MS) { doomed = row; screen = CONFIRM; }
@@ -914,13 +957,8 @@ int main(int argc, char **argv) {
     float vel = 0, moved = 0, max, *scroll;
     Uint32 down = 0, last_move = 0;
     const char *lang = SDL_getenv("RGDS_LANG"), *test = SDL_getenv("RGDS_TEST");
-    FILE *fp;
 
     portuguese = lang && !strncmp(lang, "pt", 2);
-    if ((fp = fopen(HOME_DIR "/text-size", "r"))) {
-        if (fscanf(fp, "%d", &size_index) != 1 || size_index < 0 || size_index > 3) size_index = 1;
-        fclose(fp);
-    }
     /* ROCKNIX keeps this class on the bottom screen, without focus */
     SDL_setenv("SDL_VIDEO_WAYLAND_WMCLASS", "rocknix-bottom-app", 1);
     SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
@@ -938,11 +976,9 @@ int main(int argc, char **argv) {
     SDL_Window *win = SDL_CreateWindow("rgds-guide", SDL_WINDOWPOS_CENTERED_DISPLAY(display),
         SDL_WINDOWPOS_CENTERED_DISPLAY(display), 640, 480, SDL_WINDOW_FULLSCREEN_DESKTOP);
     ren = win ? SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC) : NULL;
-    font = TTF_OpenFont(FONT, sizes[size_index]);
     ui = TTF_OpenFont(FONT, 16);
-    if (!ren || !font || !ui) { fprintf(stderr, "%s\n", SDL_GetError()); return 1; }
-    line_height = TTF_FontLineSkip(font);
-    TTF_SizeUTF8(font, "M", &char_width, NULL);
+    if (!ren || !ui) { fprintf(stderr, "%s\n", SDL_GetError()); return 1; }
+    use_size();
     SDL_GetRendererOutputSize(ren, &W, &H);
 
     if (argc < 2 || !open_guide(argv[1])) show_list();

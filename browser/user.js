@@ -1,0 +1,9 @@
+user_pref("browser.shell.checkDefaultBrowser", false);
+user_pref("browser.aboutwelcome.enabled", false);
+user_pref("startup.homepage_welcome_url", "about:blank");
+user_pref("startup.homepage_override_url", "");
+user_pref("datareporting.policy.dataSubmissionPolicyBypassNotification", true);
+user_pref("datareporting.healthreport.uploadEnabled", false);
+user_pref("browser.fullscreen.autohide", false);
+user_pref("browser.sessionstore.resume_from_crash", false);
+user_pref("browser.dom.window.dump.enabled", true);

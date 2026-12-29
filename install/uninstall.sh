@@ -10,5 +10,10 @@ for f in rgds-guide htm2txt.py fetch.py sources.txt guide-hotkey.sh welcome.txt 
   rm -f "/storage/rgds-guide/$f"
 done
 rm -rf /storage/rgds-guide/cache /storage/rgds-guide/__pycache__
+for f in browser-status.txt browser-status.txt.line text-size-fixed; do rm -f "/storage/rgds-guide/$f"; done
+# the optional browser, including anything you signed in to with it
+pkill -f rgds-browser/profile
+rm -rf /storage/rgds-browser
+rm -f /storage/rgds-browser-install.log
 rmdir /storage/rgds-guide 2>/dev/null
 echo "removed"
